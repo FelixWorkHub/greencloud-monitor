@@ -152,8 +152,82 @@
     { value: 'ERROR', label: 'ERROR', cls: 'log-level-error' }
   ];
 
-  var SETTINGS_TABS = ['collect', 'proxy', 'smtp'];
+  var SETTINGS_TABS = ['general', 'collect', 'smtp', 'proxy'];
   var VIEWS = ['products', 'history', 'logs', 'settings'];
+
+  var PRODUCT_VIEW_STORAGE_KEY = 'greencloud.productView';
+  var PAGE_SIZE_OPTIONS = [20, 30, 50, 100, 300, 0];
+  var LIST_KEYS = ['products', 'proxies', 'events', 'notifications', 'logs'];
+
+  var DEFAULT_GENERAL_SETTINGS = {
+    site_name: 'GreenCloud',
+    site_tag: '监控',
+    icon_mode: 'preset',
+    icon_preset: 'shield_pulse',
+    icon_data_url: '',
+    repo_url: 'https://github.com/FelixWorkHub/greencloud-monitor',
+    default_page_size: 20,
+    default_product_view: 'list'
+  };
+
+  var ICON_PRESETS = [
+    { id: 'shield_pulse', label: '盾牌脉冲' },
+    { id: 'server_rack', label: '服务器' },
+    { id: 'radar', label: '雷达' },
+    { id: 'terminal', label: '终端' },
+    { id: 'cloud_bolt', label: '闪电云' },
+    { id: 'globe_ring', label: '地球' }
+  ];
+
+  var PRESET_ICON_DEFS = {
+    shield_pulse: [
+      ['path', { d: 'M12 2.5L19.5 5.6V11.4C19.5 16.1 16.4 19.7 12 21.5C7.6 19.7 4.5 16.1 4.5 11.4V5.6L12 2.5Z' }],
+      ['path', { d: 'M7.5 12.2H10L11.4 9.2L13.1 14.8L14.5 12.2H16.5' }]
+    ],
+    server_rack: [
+      ['rect', { x: '3', y: '3', width: '18', height: '7', rx: '2' }],
+      ['rect', { x: '3', y: '14', width: '18', height: '7', rx: '2' }],
+      ['line', { x1: '7', y1: '6.5', x2: '7.01', y2: '6.5' }],
+      ['line', { x1: '7', y1: '17.5', x2: '7.01', y2: '17.5' }]
+    ],
+    radar: [
+      ['circle', { cx: '12', cy: '12', r: '9' }],
+      ['circle', { cx: '12', cy: '12', r: '4.5' }],
+      ['line', { x1: '12', y1: '12', x2: '18.4', y2: '5.6' }],
+      ['circle', { cx: '16.2', cy: '7.8', r: '1', fill: 'currentColor', stroke: 'none' }]
+    ],
+    terminal: [
+      ['rect', { x: '2.5', y: '4', width: '19', height: '16', rx: '2.5' }],
+      ['polyline', { points: '7 9 10.5 12 7 15' }],
+      ['line', { x1: '12.5', y1: '15', x2: '17', y2: '15' }]
+    ],
+    cloud_bolt: [
+      ['path', { d: 'M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4.25 4.25 0 0 1 .5 8.47' }],
+      ['polygon', { points: '12.5 10 9 15 12 15 11 20 15 14 12 14 13.5 10' }]
+    ],
+    globe_ring: [
+      ['circle', { cx: '12', cy: '12', r: '9' }],
+      ['path', { d: 'M3 12h18' }],
+      ['path', { d: 'M12 3a14 14 0 0 0 0 18a14 14 0 0 0 0-18z' }]
+    ]
+  };
+
+  var ICON_DATA_URL_RE = /^data:image\/(png|jpeg|webp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/=]+$/;
+  var ICON_MAX_BYTES = 65536;
+  var UPLOAD_MIME_TO_KIND = {
+    'image/png': 'png',
+    'image/jpeg': 'jpeg',
+    'image/jpg': 'jpeg',
+    'image/webp': 'webp',
+    'image/x-icon': 'ico',
+    'image/vnd.microsoft.icon': 'ico'
+  };
+  var UPLOAD_KIND_TO_MIME = {
+    png: 'image/png',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+    ico: 'image/x-icon'
+  };
 
   /* Forensic log dictionaries (UI-DESIGN-v2 Part 2 §2–§3) */
   var STAGE_LABELS = {
@@ -508,6 +582,116 @@
     return svg;
   }
 
+  function presetIdValid(id) {
+    return typeof id === 'string' && Object.prototype.hasOwnProperty.call(PRESET_ICON_DEFS, id);
+  }
+
+  function buildPresetGlyph(presetId) {
+    var id = presetIdValid(presetId) ? presetId : 'shield_pulse';
+    var def = PRESET_ICON_DEFS[id];
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    for (var i = 0; i < def.length; i++) {
+      var item = def[i];
+      var node = document.createElementNS(SVG_NS, item[0]);
+      var attrs = item[1];
+      for (var key in attrs) {
+        if (Object.prototype.hasOwnProperty.call(attrs, key)) node.setAttribute(key, attrs[key]);
+      }
+      svg.appendChild(node);
+    }
+    return svg;
+  }
+
+  function presetFaviconDataUrl(presetId) {
+    var id = presetIdValid(presetId) ? presetId : 'shield_pulse';
+    var def = PRESET_ICON_DEFS[id];
+    var ns = SVG_NS;
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('xmlns', ns);
+    svg.setAttribute('viewBox', '0 0 32 32');
+    var rect = document.createElementNS(ns, 'rect');
+    rect.setAttribute('width', '32');
+    rect.setAttribute('height', '32');
+    rect.setAttribute('rx', '9');
+    rect.setAttribute('fill', '#059669');
+    svg.appendChild(rect);
+    var g = document.createElementNS(ns, 'g');
+    g.setAttribute('transform', 'translate(4 4)');
+    g.setAttribute('fill', 'none');
+    g.setAttribute('stroke', '#ffffff');
+    g.setAttribute('stroke-width', '2');
+    g.setAttribute('stroke-linecap', 'round');
+    g.setAttribute('stroke-linejoin', 'round');
+    for (var i = 0; i < def.length; i++) {
+      var item = def[i];
+      var node = document.createElementNS(ns, item[0]);
+      var attrs = item[1];
+      for (var key in attrs) {
+        if (Object.prototype.hasOwnProperty.call(attrs, key)) node.setAttribute(key, attrs[key]);
+      }
+      g.appendChild(node);
+    }
+    svg.appendChild(g);
+    var xml = '';
+    try {
+      xml = new XMLSerializer().serializeToString(svg);
+    } catch (e) {
+      xml = '';
+    }
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+  }
+
+  function decodeBase64Bytes(b64) {
+    try {
+      var bin = atob(b64);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function iconBytesMatchKind(bytes, kind) {
+    if (!bytes) return false;
+    if (kind === 'png') {
+      return bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+        bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+    }
+    if (kind === 'jpeg') {
+      return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    }
+    if (kind === 'webp') {
+      return bytes.length >= 12 &&
+        bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+        bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+    }
+    if (kind === 'ico') {
+      return bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00;
+    }
+    return false;
+  }
+
+  function validateIconDataUrl(url) {
+    if (typeof url !== 'string' || !ICON_DATA_URL_RE.test(url)) return false;
+    var comma = url.indexOf(',');
+    var b64 = url.slice(comma + 1);
+    var bytes = decodeBase64Bytes(b64);
+    if (!bytes || bytes.length === 0 || bytes.length > ICON_MAX_BYTES) return false;
+    var mimeMatch = /^data:image\/(png|jpeg|webp|x-icon|vnd\.microsoft\.icon);/.exec(url);
+    if (!mimeMatch) return false;
+    var kind = (mimeMatch[1] === 'vnd.microsoft.icon' || mimeMatch[1] === 'x-icon') ? 'ico' : mimeMatch[1];
+    return iconBytesMatchKind(bytes, kind);
+  }
+
   /* ------------------------------------------------------------------------
    * Safe DOM builder — the ONLY way dynamic data enters the document
    * ---------------------------------------------------------------------- */
@@ -606,6 +790,48 @@
    * State
    * ---------------------------------------------------------------------- */
 
+  function cloneGeneralSettings(src) {
+    var s = src || {};
+    return {
+      site_name: typeof s.site_name === 'string' ? s.site_name : DEFAULT_GENERAL_SETTINGS.site_name,
+      site_tag: typeof s.site_tag === 'string' ? s.site_tag : DEFAULT_GENERAL_SETTINGS.site_tag,
+      icon_mode: s.icon_mode === 'upload' ? 'upload' : 'preset',
+      icon_preset: presetIdValid(s.icon_preset) ? s.icon_preset : DEFAULT_GENERAL_SETTINGS.icon_preset,
+      icon_data_url: typeof s.icon_data_url === 'string' ? s.icon_data_url : '',
+      repo_url: typeof s.repo_url === 'string' ? s.repo_url : DEFAULT_GENERAL_SETTINGS.repo_url,
+      default_page_size: PAGE_SIZE_OPTIONS.indexOf(s.default_page_size) !== -1 ? s.default_page_size : DEFAULT_GENERAL_SETTINGS.default_page_size,
+      default_product_view: s.default_product_view === 'card' ? 'card' : 'list'
+    };
+  }
+
+  function readStoredProductView() {
+    try {
+      var v = window.localStorage.getItem(PRODUCT_VIEW_STORAGE_KEY);
+      if (v === 'list' || v === 'card') return v;
+    } catch (e) { /* storage unavailable */ }
+    return '';
+  }
+
+  function writeStoredProductView(v) {
+    try {
+      if (v === 'list' || v === 'card') window.localStorage.setItem(PRODUCT_VIEW_STORAGE_KEY, v);
+    } catch (e) { /* storage unavailable — keep in-memory override */ }
+  }
+
+  function makeListMeta(size) {
+    return { total: 0, page: 1, pageSize: size, totalPages: 1, capped: false, loaded: false };
+  }
+
+  function makeInitialPagers() {
+    return {
+      products: { page: 1, pageSize: null },
+      proxies: { page: 1, pageSize: null },
+      events: { page: 1, pageSize: null },
+      notifications: { page: 1, pageSize: null },
+      logs: { page: 1, pageSize: null }
+    };
+  }
+
   var state = {
     data: null,
     etag: null,
@@ -614,11 +840,29 @@
     connected: true,
     disconnectMessage: '',
     hasLoadedOnce: false,
+    appStarted: false,
     view: 'products',
-    settingsTab: 'collect',
+    settingsTab: 'general',
     historySubtab: 'events',
     filters: { q: '', stock: 'all', location: '', cycle: '', sort: 'default', watched: false },
     filterOptionSig: '',
+    eventFilterOptionSig: '',
+    productViewOverride: readStoredProductView(),
+    pagers: makeInitialPagers(),
+    general: {
+      loaded: false,
+      loading: false,
+      error: '',
+      settings: cloneGeneralSettings(DEFAULT_GENERAL_SETTINGS),
+      draft: cloneGeneralSettings(DEFAULT_GENERAL_SETTINGS),
+      dirty: false,
+      saving: false,
+      loadSeq: 0,
+      saveSeq: 0,
+      loadRequested: false,
+      uploadError: '',
+      lastSavedAt: 0
+    },
     expanded: {},
     detailEvents: {},
     detailNodes: {},
@@ -638,8 +882,29 @@
     resuming: false,
     sourceSaving: false,
     sourceFormDirty: false,
-    events: { items: [], nextCursor: '', kind: '', loading: false, error: '', seq: 0 },
-    notifications: { items: [], status: '', loading: false, error: '', seq: 0 },
+    events: {
+      items: [],
+      kind: '',
+      location: '',
+      q: '',
+      locked: null,
+      loading: false,
+      error: '',
+      seq: 0,
+      meta: makeListMeta(20),
+      pending: null,
+      lastFetchAt: 0
+    },
+    notifications: {
+      items: [],
+      status: '',
+      loading: false,
+      error: '',
+      seq: 0,
+      meta: makeListMeta(20),
+      pending: null,
+      lastFetchAt: 0
+    },
     historyLoaded: { events: false, notifications: false },
     smtp: null,
     smtpDirty: false,
@@ -672,13 +937,9 @@
     proxyModal: { open: false, editingId: null, triggerEl: null, testing: false },
     logs: {
       items: [],
-      hasMore: false,
-      historyCursor: 0,
-      historyHasMore: false,
-      nextBeforeId: 0,
       loading: false,
       headLoading: false,
-      moreLoading: false,
+      silentLoading: false,
       error: '',
       module: '',
       level: '',
@@ -689,11 +950,13 @@
       seq: 0,
       expanded: {},
       expandedJSON: {},
-      pending: [],
+      pending: null,
+      pendingMeta: null,
+      pendingNewCount: 0,
       lastFetchAt: 0,
       lastHeadAt: 0,
       loadedOnce: false,
-      gapIncomplete: false
+      meta: makeListMeta(20)
     },
     lastToast: { msg: '', at: 0 }
   };
@@ -704,6 +967,14 @@
     dom.sourceTitle = $id('source-title');
     dom.sourceTitleFallback = $id('source-title-fallback');
     dom.sourceLink = $id('source-link');
+    dom.brandName = document.querySelector('.brand-name');
+    dom.brandTag = document.querySelector('.brand-tag');
+    dom.brandMark = document.querySelector('.brand-mark');
+    dom.faviconLink = document.querySelector('link[rel="icon"]');
+    dom.footerBrandName = $id('footer-brand-name');
+    dom.repoLink = $id('repo-link');
+    dom.footerRepoLink = $id('footer-repo-link');
+    dom.footerRepoSep = $id('footer-repo-sep');
     dom.healthPill = $id('status-beacon');
     dom.healthText = $id('health-text');
     dom.beaconSep = $id('beacon-sep');
@@ -729,17 +1000,36 @@
     dom.activeFilterCount = $id('active-filter-count');
     dom.resultCount = $id('result-count');
     dom.syncNote = $id('sync-note');
+    dom.productViewToggle = $id('product-view-toggle');
+    dom.productHead = document.querySelector('#view-products .product-head');
     dom.productList = $id('product-list');
     dom.productEmpty = $id('product-empty');
+    dom.pagerProducts = $id('pager-products');
     dom.viewProducts = $id('view-products');
     dom.viewHistory = $id('view-history');
     dom.viewLogs = $id('view-logs');
     dom.viewSettings = $id('view-settings');
+    dom.historyEventsFilters = $id('history-events-filters');
+    dom.eventLocation = $id('event-location');
+    dom.eventQ = $id('event-q');
+    dom.eventProductList = $id('event-product-list');
+    dom.btnClearEventQ = $id('btn-clear-event-q');
+    dom.eventLockedBadge = $id('event-locked-badge');
+    dom.eventLockedText = $id('event-locked-text');
+    dom.btnUnlockEventProduct = $id('btn-unlock-event-product');
+    dom.btnEventsClear = $id('btn-events-clear');
     dom.eventKind = $id('event-kind');
     dom.eventList = $id('event-list');
-    dom.btnEventsMore = $id('btn-events-more');
+    dom.eventsCappedNote = $id('events-capped-note');
+    dom.eventsNewBar = $id('events-new-bar');
+    dom.btnEventsNew = $id('btn-events-new');
+    dom.pagerEvents = $id('pager-events');
     dom.notifStatus = $id('notif-status');
     dom.notifList = $id('notif-list');
+    dom.notificationsCappedNote = $id('notifications-capped-note');
+    dom.notifNewBar = $id('notif-new-bar');
+    dom.btnNotifNew = $id('btn-notif-new');
+    dom.pagerNotifications = $id('pager-notifications');
     dom.subtabEvents = $id('subtab-events');
     dom.subtabNotifications = $id('subtab-notifications');
     dom.btnHistoryReload = $id('btn-history-reload');
@@ -751,7 +1041,8 @@
     dom.logsAutoDot = $id('logs-auto-dot');
     dom.btnLogsRefresh = $id('btn-logs-refresh');
     dom.logList = $id('log-list');
-    dom.btnLogsMore = $id('btn-logs-more');
+    dom.logsCappedNote = $id('logs-capped-note');
+    dom.pagerLogs = $id('pager-logs');
     dom.logsSummary = $id('logs-summary');
     dom.logCorrBar = $id('log-corr-bar');
     dom.logsNewBar = $id('logs-new-bar');
@@ -764,6 +1055,36 @@
     dom.btnProxyTestAll = $id('btn-proxy-test-all');
     dom.proxyPolicyBar = $id('proxy-policy-bar');
     dom.proxyList = $id('proxy-list');
+    dom.pagerProxies = $id('pager-proxies');
+    dom.generalStatusTag = $id('general-status-tag');
+    dom.generalLoadError = $id('general-load-error');
+    dom.generalForm = $id('general-form');
+    dom.generalSiteName = $id('general-site-name');
+    dom.generalSiteNameCount = $id('general-site-name-count');
+    dom.generalSiteNameError = $id('general-site-name-error');
+    dom.generalSiteTag = $id('general-site-tag');
+    dom.generalSiteTagCount = $id('general-site-tag-count');
+    dom.generalSiteTagError = $id('general-site-tag-error');
+    dom.generalPreviewMark = $id('general-preview-mark');
+    dom.generalPreviewName = $id('general-preview-name');
+    dom.generalPreviewTag = $id('general-preview-tag');
+    dom.generalIconModePreset = $id('general-icon-mode-preset');
+    dom.generalIconModeUpload = $id('general-icon-mode-upload');
+    dom.generalPresetGrid = $id('general-preset-grid');
+    dom.generalUploadZone = $id('general-upload-zone');
+    dom.generalUploadPreview = $id('general-upload-preview');
+    dom.generalIconFile = $id('general-icon-file');
+    dom.generalIconChoose = $id('general-icon-choose');
+    dom.generalIconReplace = $id('general-icon-replace');
+    dom.generalIconRemove = $id('general-icon-remove');
+    dom.generalIconError = $id('general-icon-error');
+    dom.generalRepoUrl = $id('general-repo-url');
+    dom.generalRepoUrlError = $id('general-repo-url-error');
+    dom.generalDefaultPageSize = $id('general-default-page-size');
+    dom.generalDefaultProductView = $id('general-default-product-view');
+    dom.generalFormError = $id('general-form-error');
+    dom.generalSaveNote = $id('general-save-note');
+    dom.btnGeneralSave = $id('btn-general-save');
     dom.modalRoot = $id('modal-root');
     dom.toastContainer = $id('toast-container');
   }
@@ -1456,6 +1777,7 @@
     renderBanners();
     renderKpis();
     syncFilterOptions();
+    populateEventFilterOptions();
     renderStatusPills();
     renderToolbarState();
     renderProducts();
@@ -1463,6 +1785,918 @@
     updateCountdown();
     updateNavDots();
     renderSourceSettingsIfNeeded();
+  }
+
+  /* ------------------------------------------------------------------------
+   * M7 — Shared pagination helpers
+   * ---------------------------------------------------------------------- */
+
+  function runeCount(str) {
+    if (typeof str !== 'string') return 0;
+    return Array.from(str).length;
+  }
+
+  function trimRunes(str, max) {
+    var arr = Array.from(String(str === null || str === undefined ? '' : str));
+    if (arr.length <= max) return arr.join('');
+    return arr.slice(0, max).join('');
+  }
+
+  function effectivePageSize(key) {
+    var pg = state.pagers[key];
+    if (pg && typeof pg.pageSize === 'number' && PAGE_SIZE_OPTIONS.indexOf(pg.pageSize) !== -1) return pg.pageSize;
+    var d = currentGeneralSettings().default_page_size;
+    return PAGE_SIZE_OPTIONS.indexOf(d) !== -1 ? d : 20;
+  }
+
+  function pageSizeLabel(size) {
+    return size === 0 ? '全部' : String(size);
+  }
+
+  function pagerMetaClient(total, page, pageSize) {
+    var totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(total / pageSize));
+    var p = Math.min(Math.max(1, page || 1), totalPages);
+    var start = 0;
+    var end = 0;
+    if (total > 0) {
+      if (pageSize === 0) {
+        start = 1;
+        end = total;
+      } else {
+        start = (p - 1) * pageSize + 1;
+        end = Math.min(total, p * pageSize);
+      }
+    }
+    return { total: total, page: p, pageSize: pageSize, totalPages: totalPages, start: start, end: end, capped: false };
+  }
+
+  function parseServerMeta(body, items, fallbackSize) {
+    var list = Array.isArray(items) ? items : [];
+    var total = (body && typeof body.total === 'number' && isFinite(body.total)) ? body.total : list.length;
+    var page = (body && typeof body.page === 'number' && isFinite(body.page) && body.page >= 1) ? Math.floor(body.page) : 1;
+    var pageSize = (body && typeof body.page_size === 'number' && isFinite(body.page_size)) ? body.page_size : fallbackSize;
+    var totalPages = (body && typeof body.total_pages === 'number' && isFinite(body.total_pages) && body.total_pages >= 1)
+      ? Math.floor(body.total_pages)
+      : Math.max(1, pageSize === 0 ? 1 : Math.ceil(Math.max(0, total) / pageSize));
+    return {
+      total: Math.max(0, total),
+      page: page,
+      pageSize: pageSize,
+      totalPages: totalPages,
+      capped: !!(body && body.capped === true),
+      loaded: true
+    };
+  }
+
+  function buildServerPagerMeta(key, meta, itemCount) {
+    var pg = state.pagers[key];
+    var size = effectivePageSize(key);
+    var total = meta.loaded ? meta.total : itemCount;
+    var totalPages = meta.loaded ? Math.max(1, meta.totalPages) : 1;
+    var page = Math.min(Math.max(1, pg.page || 1), totalPages);
+    var start = 0;
+    var end = 0;
+    if (total > 0 && itemCount > 0) {
+      if (size === 0) {
+        start = 1;
+        end = itemCount;
+      } else {
+        start = (page - 1) * size + 1;
+        end = start + itemCount - 1;
+      }
+    }
+    return { total: total, page: page, pageSize: size, totalPages: totalPages, start: start, end: end, capped: !!meta.capped };
+  }
+
+  function buildPageSequence(current, totalPages) {
+    var total = Math.max(1, totalPages);
+    var cur = Math.min(Math.max(1, current), total);
+    if (total <= 7) {
+      var all = [];
+      for (var i = 1; i <= total; i++) all.push(i);
+      return all;
+    }
+    var wanted = {};
+    wanted[1] = true;
+    wanted[total] = true;
+    wanted[cur] = true;
+    if (cur - 1 >= 1) wanted[cur - 1] = true;
+    if (cur + 1 <= total) wanted[cur + 1] = true;
+    if (cur <= 3) { wanted[2] = true; wanted[3] = true; }
+    if (cur >= total - 2) { wanted[total - 1] = true; wanted[total - 2] = true; }
+    var nums = Object.keys(wanted).map(Number).filter(function (n) { return n >= 1 && n <= total; }).sort(function (a, b) { return a - b; });
+    var out = [];
+    for (var j = 0; j < nums.length; j++) {
+      if (j > 0 && nums[j] - nums[j - 1] > 1) out.push('…');
+      out.push(nums[j]);
+    }
+    return out;
+  }
+
+  function renderPager(host, key, meta, opts) {
+    if (!host) return;
+    var o = opts || {};
+    if (o.hidden) {
+      host.hidden = true;
+      host.replaceChildren();
+      return;
+    }
+    var prevFocusKey = null;
+    var active = document.activeElement;
+    if (active && host.contains(active) && typeof active.getAttribute === 'function') {
+      prevFocusKey = active.getAttribute('data-focus-key');
+    }
+    host.hidden = false;
+    var page = meta.page || 1;
+    var totalPages = Math.max(1, meta.totalPages || 1);
+    var total = meta.total || 0;
+    var start = meta.start || 0;
+    var end = meta.end || 0;
+    var pageSize = meta.pageSize;
+
+    var pager = el('div', { 'class': 'pager', role: 'navigation', 'aria-label': o.ariaLabel || '分页' });
+    pager.appendChild(el('div', { 'class': 'pager-summary', text: '共 ' + total + ' 条 · 第 ' + start + '–' + end + ' 条' }));
+    var controls = el('div', { 'class': 'pager-controls' });
+
+    var select = el('select', {
+      'class': 'select pager-size-select',
+      'aria-label': (o.ariaLabel || '列表') + '每页条数',
+      'data-focus-key': 'pager-size-' + key
+    });
+    PAGE_SIZE_OPTIONS.forEach(function (opt) {
+      var op = el('option', { value: String(opt), text: pageSizeLabel(opt) });
+      if (opt === pageSize) op.selected = true;
+      select.appendChild(op);
+    });
+    select.value = String(pageSize);
+    select.addEventListener('change', function () {
+      var nextSize = Number(select.value);
+      if (PAGE_SIZE_OPTIONS.indexOf(nextSize) === -1) return;
+      if (typeof o.onPageSize === 'function') o.onPageSize(nextSize);
+    });
+    controls.appendChild(el('label', { 'class': 'pager-size' },
+      el('span', { 'class': 'pager-size-label', text: '每页' }),
+      select
+    ));
+
+    var nav = el('div', { 'class': 'pager-nav' });
+    var prevBtn = el('button', {
+      type: 'button',
+      'class': 'pager-btn pager-prev',
+      'aria-label': '上一页',
+      title: '上一页',
+      text: '‹',
+      disabled: page <= 1 || !!o.disabled,
+      'data-focus-key': 'pager-prev-' + key
+    });
+    prevBtn.addEventListener('click', function () {
+      if (page > 1 && typeof o.onPage === 'function') o.onPage(page - 1);
+    });
+    nav.appendChild(prevBtn);
+
+    var pagesWrap = el('span', { 'class': 'pager-pages' });
+    buildPageSequence(page, totalPages).forEach(function (item) {
+      if (item === '…') {
+        pagesWrap.appendChild(el('span', { 'class': 'pager-ellipsis', 'aria-hidden': 'true', text: '…' }));
+        return;
+      }
+      var isCur = item === page;
+      var b = el('button', {
+        type: 'button',
+        'class': 'pager-btn pager-page' + (isCur ? ' is-current' : ''),
+        text: String(item),
+        'aria-label': '第 ' + item + ' 页',
+        'aria-current': isCur ? 'page' : null,
+        disabled: !!o.disabled,
+        'data-focus-key': 'pager-page-' + key + '-' + item
+      });
+      if (!isCur) {
+        b.addEventListener('click', function () {
+          if (typeof o.onPage === 'function') o.onPage(item);
+        });
+      }
+      pagesWrap.appendChild(b);
+    });
+    nav.appendChild(pagesWrap);
+
+    nav.appendChild(el('span', { 'class': 'pager-mobile-label', text: '第 ' + page + '/' + totalPages + ' 页' }));
+
+    var nextBtn = el('button', {
+      type: 'button',
+      'class': 'pager-btn pager-next',
+      'aria-label': '下一页',
+      title: '下一页',
+      text: '›',
+      disabled: page >= totalPages || !!o.disabled,
+      'data-focus-key': 'pager-next-' + key
+    });
+    nextBtn.addEventListener('click', function () {
+      if (page < totalPages && typeof o.onPage === 'function') o.onPage(page + 1);
+    });
+    nav.appendChild(nextBtn);
+
+    controls.appendChild(nav);
+    pager.appendChild(controls);
+    host.replaceChildren(pager);
+
+    if (prevFocusKey) {
+      var target = host.querySelector('[data-focus-key="' + String(prevFocusKey).replace(/"/g, '\\"') + '"]');
+      if (target && typeof target.focus === 'function' && !target.disabled) {
+        try { target.focus(); } catch (e) { /* ignore */ }
+      }
+    }
+  }
+
+  function handleListPageChange(key, page) {
+    var pg = state.pagers[key];
+    if (!pg) return;
+    var target = Math.max(1, Math.floor(page || 1));
+    if (pg.page === target) return;
+    pg.page = target;
+    if (key === 'products') {
+      renderProducts();
+    } else if (key === 'proxies') {
+      renderProxies();
+    } else if (key === 'events') {
+      loadEvents({});
+    } else if (key === 'notifications') {
+      loadNotifications({});
+    } else if (key === 'logs') {
+      loadLogs({});
+    }
+  }
+
+  function handleListPageSizeChange(key, size) {
+    if (PAGE_SIZE_OPTIONS.indexOf(size) === -1) return;
+    var pg = state.pagers[key];
+    pg.pageSize = size;
+    pg.page = 1;
+    if (key === 'products') {
+      renderProducts();
+    } else if (key === 'proxies') {
+      renderProxies();
+    } else if (key === 'events') {
+      loadEvents({ clear: true });
+    } else if (key === 'notifications') {
+      loadNotifications({ clear: true });
+    } else if (key === 'logs') {
+      loadLogs({ clear: true });
+    }
+  }
+
+  function updateCappedNote(node, meta) {
+    if (!node) return;
+    if (meta && meta.capped) {
+      node.hidden = false;
+      node.textContent = '当前共 ' + meta.total + ' 条记录，单次最多展示最新 1,000 条，如需查看更早记录请配合筛选';
+    } else {
+      node.hidden = true;
+      node.textContent = '';
+    }
+  }
+
+  function reloadListForKey(key) {
+    if (key === 'products') {
+      if (state.data) renderProducts();
+    } else if (key === 'proxies') {
+      if (state.proxies.loaded) renderProxies();
+    } else if (key === 'events') {
+      if (state.historyLoaded.events) loadEvents({ clear: true });
+    } else if (key === 'notifications') {
+      if (state.historyLoaded.notifications) loadNotifications({ clear: true });
+    } else if (key === 'logs') {
+      if (state.logs.loadedOnce) loadLogs({ clear: true });
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+   * M7 — General settings, brand identity & open-source entry
+   * ---------------------------------------------------------------------- */
+
+  function currentGeneralSettings() {
+    return (state.general && state.general.settings) || DEFAULT_GENERAL_SETTINGS;
+  }
+
+  function effectiveProductView() {
+    if (state.productViewOverride === 'list' || state.productViewOverride === 'card') return state.productViewOverride;
+    return currentGeneralSettings().default_product_view === 'card' ? 'card' : 'list';
+  }
+
+  function resolveEffectiveIcon(settings) {
+    var s = settings || currentGeneralSettings();
+    var preset = presetIdValid(s.icon_preset) ? s.icon_preset : 'shield_pulse';
+    if (s.icon_mode === 'upload' && validateIconDataUrl(s.icon_data_url)) {
+      return { kind: 'upload', dataUrl: s.icon_data_url, preset: preset };
+    }
+    return { kind: 'preset', preset: preset, dataUrl: presetFaviconDataUrl(preset) };
+  }
+
+  function renderIconInto(container, icon, opts) {
+    if (!container) return;
+    var o = opts || {};
+    container.replaceChildren();
+    if (icon.kind === 'upload') {
+      var img = el('img', { 'class': o.imgClass || 'brand-mark-img', src: icon.dataUrl, alt: '', draggable: 'false' });
+      img.addEventListener('error', function () {
+        var fb = { kind: 'preset', preset: icon.preset, dataUrl: presetFaviconDataUrl(icon.preset) };
+        renderIconInto(container, fb, opts);
+        if (typeof o.onFallback === 'function') o.onFallback(fb);
+      });
+      container.appendChild(img);
+      container.classList.add('has-img');
+    } else {
+      container.classList.remove('has-img');
+      container.appendChild(buildPresetGlyph(icon.preset));
+    }
+  }
+
+  function applyDocumentTitle() {
+    var name = currentGeneralSettings().site_name || DEFAULT_GENERAL_SETTINGS.site_name;
+    document.title = name + ' 库存监控';
+  }
+
+  function updateRepoLinks(repoUrl) {
+    var safe = safeHttpsUrl(repoUrl);
+    if (dom.repoLink) {
+      if (safe) {
+        dom.repoLink.href = safe;
+        dom.repoLink.hidden = false;
+      } else {
+        dom.repoLink.removeAttribute('href');
+        dom.repoLink.hidden = true;
+      }
+    }
+    if (dom.footerRepoLink) {
+      if (safe) {
+        dom.footerRepoLink.href = safe;
+        dom.footerRepoLink.hidden = false;
+      } else {
+        dom.footerRepoLink.removeAttribute('href');
+        dom.footerRepoLink.hidden = true;
+      }
+    }
+    if (dom.footerRepoSep) dom.footerRepoSep.hidden = !safe;
+  }
+
+  function applyBrandIdentity(settings) {
+    var s = settings || currentGeneralSettings();
+    var name = s.site_name || DEFAULT_GENERAL_SETTINGS.site_name;
+    var tag = typeof s.site_tag === 'string' ? s.site_tag : '';
+    if (dom.brandName) {
+      dom.brandName.textContent = name;
+      dom.brandName.title = name;
+    }
+    if (dom.brandTag) {
+      dom.brandTag.textContent = tag;
+      dom.brandTag.hidden = tag === '';
+    }
+    var icon = resolveEffectiveIcon(s);
+    if (dom.brandMark) {
+      renderIconInto(dom.brandMark, icon, {
+        imgClass: 'brand-mark-img',
+        onFallback: function (fb) {
+          if (dom.faviconLink) dom.faviconLink.href = fb.dataUrl;
+        }
+      });
+    }
+    if (dom.faviconLink) dom.faviconLink.href = icon.dataUrl;
+    applyDocumentTitle();
+    if (dom.footerBrandName) {
+      dom.footerBrandName.textContent = name + ' 库存监控 · 数据每 5 秒自动刷新（页面隐藏时暂停）';
+    }
+    updateRepoLinks(s.repo_url);
+  }
+
+  function applyGeneralSettings(rawSettings, opts) {
+    var o = opts || {};
+    var prev = currentGeneralSettings();
+    var prevSize = prev.default_page_size;
+    var prevView = prev.default_product_view;
+    var next = cloneGeneralSettings(rawSettings);
+    state.general.settings = next;
+    applyBrandIdentity(next);
+    if (!o.initial) {
+      if (prevSize !== next.default_page_size) {
+        for (var i = 0; i < LIST_KEYS.length; i++) {
+          var key = LIST_KEYS[i];
+          if (state.pagers[key].pageSize === null) {
+            state.pagers[key].page = 1;
+            reloadListForKey(key);
+          }
+        }
+      }
+      if (prevView !== next.default_product_view && state.productViewOverride !== 'list' && state.productViewOverride !== 'card') {
+        renderProducts();
+      }
+    }
+    if (state.view === 'settings' && state.settingsTab === 'general' && !state.general.dirty) {
+      fillGeneralForm(next);
+    }
+  }
+
+  function updateGeneralStatus() {
+    var gen = state.general;
+    if (dom.generalStatusTag) {
+      var cls = 'badge ';
+      var text = '加载中…';
+      if (gen.saving) { cls += 'badge-muted'; text = '保存中…'; }
+      else if (gen.loading && !gen.loaded) { cls += 'badge-muted'; text = '加载中…'; }
+      else if (gen.error && !gen.loaded) { cls += 'badge-danger'; text = '读取失败'; }
+      else if (gen.dirty) { cls += 'badge-warn'; text = '有未保存修改'; }
+      else if (gen.loaded) { cls += 'badge-watched'; text = '已生效'; }
+      dom.generalStatusTag.className = cls;
+      dom.generalStatusTag.textContent = text;
+    }
+    if (dom.generalSaveNote) {
+      if (gen.saving) dom.generalSaveNote.textContent = '正在保存…';
+      else if (gen.lastSavedAt && !gen.dirty) dom.generalSaveNote.textContent = '通用设置已保存';
+      else if (gen.dirty) dom.generalSaveNote.textContent = '有未保存的修改';
+      else dom.generalSaveNote.textContent = '';
+    }
+    if (dom.btnGeneralSave) {
+      dom.btnGeneralSave.disabled = !!gen.saving;
+      dom.btnGeneralSave.textContent = gen.saving ? '保存中…' : '保存设置';
+    }
+  }
+
+  function renderGeneralLoadError() {
+    if (!dom.generalLoadError) return;
+    var gen = state.general;
+    dom.generalLoadError.replaceChildren();
+    if (gen.error && !gen.loaded) {
+      dom.generalLoadError.hidden = false;
+      var icWrap = el('span', { 'class': 'banner-icon', 'aria-hidden': 'true' });
+      var ic = svgIcon('alert');
+      if (ic) icWrap.appendChild(ic);
+      dom.generalLoadError.appendChild(icWrap);
+      dom.generalLoadError.appendChild(el('span', { text: '未能读取通用设置：' + gen.error + '。当前使用内置默认值，可重试加载。' }));
+      dom.generalLoadError.appendChild(el('button', {
+        type: 'button',
+        'class': 'btn btn-secondary btn-sm',
+        text: '重试',
+        onclick: retryGeneralLoad
+      }));
+    } else {
+      dom.generalLoadError.hidden = true;
+    }
+  }
+
+  function retryGeneralLoad() {
+    return loadGeneralSettings({ force: true });
+  }
+
+  function loadGeneralSettings(opts) {
+    var gen = state.general;
+    var o = opts || {};
+    if (gen.loading && !o.force) return Promise.resolve();
+    var seq = ++gen.loadSeq;
+    var saveAtStart = gen.saveSeq;
+    gen.loading = true;
+    gen.error = '';
+    gen.loadRequested = true;
+    updateGeneralStatus();
+    renderGeneralLoadError();
+    return api('/api/v1/settings/general').then(function (res) {
+      if (seq !== gen.loadSeq || gen.saveSeq !== saveAtStart) return;
+      var body = res.body || {};
+      var settings = cloneGeneralSettings(body.settings || body);
+      var wasStarted = state.appStarted;
+      gen.loaded = true;
+      gen.loading = false;
+      gen.error = '';
+      state.general.settings = cloneGeneralSettings(DEFAULT_GENERAL_SETTINGS);
+      applyGeneralSettings(settings, { initial: !wasStarted });
+      if (!gen.dirty) {
+        gen.draft = cloneGeneralSettings(settings);
+        fillGeneralForm(settings);
+      }
+      updateGeneralStatus();
+      renderGeneralLoadError();
+      renderBanners();
+    }, function (err) {
+      if (seq !== gen.loadSeq || gen.saveSeq !== saveAtStart) return;
+      gen.loading = false;
+      gen.error = (err && err.message) || '加载通用设置失败';
+      if (!gen.loaded) {
+        applyGeneralSettings(DEFAULT_GENERAL_SETTINGS, { initial: !state.appStarted });
+        if (!gen.dirty) {
+          gen.draft = cloneGeneralSettings(DEFAULT_GENERAL_SETTINGS);
+          fillGeneralForm(DEFAULT_GENERAL_SETTINGS);
+        }
+      }
+      updateGeneralStatus();
+      renderGeneralLoadError();
+      renderBanners();
+    });
+  }
+
+  function clearFieldError(errEl) {
+    if (!errEl) return;
+    errEl.textContent = '';
+    errEl.hidden = true;
+  }
+
+  function clearGeneralErrors() {
+    clearFieldError(dom.generalSiteNameError);
+    clearFieldError(dom.generalSiteTagError);
+    clearFieldError(dom.generalRepoUrlError);
+    clearFieldError(dom.generalIconError);
+    if (dom.generalFormError) {
+      dom.generalFormError.textContent = '';
+      dom.generalFormError.hidden = true;
+    }
+    [dom.generalSiteName, dom.generalSiteTag, dom.generalRepoUrl].forEach(function (input) {
+      if (input) input.classList.remove('is-invalid');
+    });
+  }
+
+  function showGeneralErrors(errors) {
+    clearGeneralErrors();
+    var firstFocus = null;
+    var extraMsgs = [];
+    (errors || []).forEach(function (er) {
+      if (er.errEl) {
+        er.errEl.textContent = er.msg;
+        er.errEl.hidden = false;
+      } else {
+        extraMsgs.push(er.msg);
+      }
+      if (er.el && er.el.classList) er.el.classList.add('is-invalid');
+      if (!firstFocus && er.el) firstFocus = er.el;
+    });
+    if (extraMsgs.length && dom.generalFormError) {
+      dom.generalFormError.textContent = extraMsgs.join('；');
+      dom.generalFormError.hidden = false;
+      if (!firstFocus) firstFocus = dom.generalFormError;
+    }
+    if (firstFocus && typeof firstFocus.focus === 'function') {
+      try { firstFocus.focus(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function markGeneralDirty() {
+    var gen = state.general;
+    if (!gen.dirty) {
+      gen.dirty = true;
+      updateGeneralStatus();
+    }
+  }
+
+  function updateGeneralCounters() {
+    if (dom.generalSiteName) {
+      var n = runeCount(dom.generalSiteName.value);
+      if (dom.generalSiteNameCount) {
+        dom.generalSiteNameCount.textContent = n + ' / 40';
+        dom.generalSiteNameCount.classList.toggle('is-over', n > 40);
+      }
+    }
+    if (dom.generalSiteTag) {
+      var t = runeCount(dom.generalSiteTag.value);
+      if (dom.generalSiteTagCount) {
+        dom.generalSiteTagCount.textContent = t + ' / 16';
+        dom.generalSiteTagCount.classList.toggle('is-over', t > 16);
+      }
+    }
+  }
+
+  function draftIconDescriptor() {
+    var d = state.general.draft;
+    var preset = presetIdValid(d.icon_preset) ? d.icon_preset : 'shield_pulse';
+    if (d.icon_mode === 'upload' && validateIconDataUrl(d.icon_data_url)) {
+      return { kind: 'upload', dataUrl: d.icon_data_url, preset: preset };
+    }
+    return { kind: 'preset', preset: preset, dataUrl: presetFaviconDataUrl(preset) };
+  }
+
+  function updateGeneralPreview() {
+    if (!dom.generalPreviewName) return;
+    var name = dom.generalSiteName ? dom.generalSiteName.value : '';
+    var tag = dom.generalSiteTag ? dom.generalSiteTag.value : '';
+    dom.generalPreviewName.textContent = name.trim() !== '' ? name : '网站名称';
+    if (dom.generalPreviewTag) {
+      dom.generalPreviewTag.textContent = tag;
+      dom.generalPreviewTag.hidden = tag.trim() === '';
+    }
+    if (dom.generalPreviewMark) {
+      renderIconInto(dom.generalPreviewMark, draftIconDescriptor(), { imgClass: 'brand-preview-img' });
+    }
+  }
+
+  function syncGeneralIconControls() {
+    var d = state.general.draft;
+    var isUpload = d.icon_mode === 'upload';
+    if (dom.generalIconModePreset) {
+      dom.generalIconModePreset.classList.toggle('is-active', !isUpload);
+      dom.generalIconModePreset.setAttribute('aria-pressed', !isUpload ? 'true' : 'false');
+    }
+    if (dom.generalIconModeUpload) {
+      dom.generalIconModeUpload.classList.toggle('is-active', isUpload);
+      dom.generalIconModeUpload.setAttribute('aria-pressed', isUpload ? 'true' : 'false');
+    }
+    if (dom.generalPresetGrid) dom.generalPresetGrid.hidden = isUpload;
+    if (dom.generalUploadZone) dom.generalUploadZone.hidden = !isUpload;
+
+    if (dom.generalPresetGrid) {
+      var preset = presetIdValid(d.icon_preset) ? d.icon_preset : 'shield_pulse';
+      $all('.icon-preset-item', dom.generalPresetGrid).forEach(function (item) {
+        var on = item.getAttribute('data-preset') === preset;
+        item.classList.toggle('is-active', on);
+        var radio = item.querySelector('input[type="radio"]');
+        if (radio) radio.checked = on;
+      });
+    }
+
+    var hasUpload = validateIconDataUrl(d.icon_data_url);
+    if (dom.generalUploadPreview) {
+      dom.generalUploadPreview.replaceChildren();
+      if (hasUpload) {
+        dom.generalUploadPreview.classList.add('has-img');
+        var img = el('img', { src: d.icon_data_url, alt: '', draggable: 'false' });
+        img.addEventListener('error', function () {
+          dom.generalUploadPreview.classList.remove('has-img');
+          dom.generalUploadPreview.replaceChildren(el('span', { 'class': 'icon-upload-empty', text: '无法预览' }));
+        });
+        dom.generalUploadPreview.appendChild(img);
+      } else {
+        dom.generalUploadPreview.classList.remove('has-img');
+        dom.generalUploadPreview.appendChild(el('span', { 'class': 'icon-upload-empty', text: '未选择图片' }));
+      }
+    }
+    if (dom.generalIconChoose) dom.generalIconChoose.hidden = hasUpload;
+    if (dom.generalIconReplace) dom.generalIconReplace.hidden = !hasUpload;
+    if (dom.generalIconRemove) dom.generalIconRemove.hidden = !hasUpload;
+
+    if (state.general.uploadError) {
+      if (dom.generalIconError) {
+        dom.generalIconError.textContent = state.general.uploadError;
+        dom.generalIconError.hidden = false;
+      }
+    } else {
+      clearFieldError(dom.generalIconError);
+    }
+  }
+
+  function fillGeneralForm(settings) {
+    var s = cloneGeneralSettings(settings);
+    var gen = state.general;
+    gen.draft = cloneGeneralSettings(s);
+    gen.dirty = false;
+    gen.uploadError = '';
+    if (dom.generalSiteName) dom.generalSiteName.value = s.site_name;
+    if (dom.generalSiteTag) dom.generalSiteTag.value = s.site_tag;
+    if (dom.generalRepoUrl) dom.generalRepoUrl.value = s.repo_url;
+    if (dom.generalDefaultPageSize) dom.generalDefaultPageSize.value = String(s.default_page_size);
+    if (dom.generalDefaultProductView) dom.generalDefaultProductView.value = s.default_product_view;
+    clearGeneralErrors();
+    syncGeneralIconControls();
+    updateGeneralCounters();
+    updateGeneralPreview();
+    updateGeneralStatus();
+  }
+
+  function buildGeneralPresets() {
+    if (!dom.generalPresetGrid) return;
+    dom.generalPresetGrid.replaceChildren();
+    ICON_PRESETS.forEach(function (p) {
+      var input = el('input', {
+        type: 'radio',
+        name: 'general-icon-preset',
+        value: p.id,
+        'class': 'icon-preset-radio',
+        'aria-label': p.label
+      });
+      input.checked = state.general.draft.icon_preset === p.id;
+      input.addEventListener('change', function () {
+        if (!input.checked) return;
+        state.general.draft.icon_preset = p.id;
+        markGeneralDirty();
+        syncGeneralIconControls();
+        updateGeneralPreview();
+      });
+      var box = el('span', { 'class': 'icon-preset-box', 'aria-hidden': 'true' });
+      box.appendChild(buildPresetGlyph(p.id));
+      dom.generalPresetGrid.appendChild(el('label', {
+        'class': 'icon-preset-item' + (state.general.draft.icon_preset === p.id ? ' is-active' : ''),
+        dataset: { preset: p.id }
+      }, input, box, el('span', { 'class': 'icon-preset-name', text: p.label })));
+    });
+  }
+
+  function setGeneralIconMode(mode) {
+    var next = mode === 'upload' ? 'upload' : 'preset';
+    if (state.general.draft.icon_mode === next) return;
+    state.general.draft.icon_mode = next;
+    state.general.uploadError = '';
+    markGeneralDirty();
+    syncGeneralIconControls();
+    updateGeneralPreview();
+  }
+
+  function showGeneralIconError(msg) {
+    state.general.uploadError = msg;
+    if (dom.generalIconError) {
+      dom.generalIconError.textContent = msg;
+      dom.generalIconError.hidden = false;
+    }
+  }
+
+  function handleGeneralIconFile(file) {
+    if (!file) return;
+    var gen = state.general;
+    gen.uploadError = '';
+    clearFieldError(dom.generalIconError);
+    var name = String(file.name || '');
+    var type = String(file.type || '').toLowerCase();
+    if (type === 'image/svg+xml' || /\.svg$/i.test(name)) {
+      showGeneralIconError('不支持 SVG 图标，请上传 PNG / JPEG / WebP / ICO 图片。');
+      return;
+    }
+    var kind = UPLOAD_MIME_TO_KIND[type] || '';
+    if (!kind && /\.ico$/i.test(name)) kind = 'ico';
+    if (!kind && /\.png$/i.test(name)) kind = 'png';
+    if (!kind && /\.(jpe?g)$/i.test(name)) kind = 'jpeg';
+    if (!kind && /\.webp$/i.test(name)) kind = 'webp';
+    if (!kind) {
+      showGeneralIconError('仅支持 PNG / JPEG / WebP / ICO 图片格式。');
+      return;
+    }
+    if (file.size > ICON_MAX_BYTES) {
+      showGeneralIconError('图片超过 64 KiB 上限，请压缩后重试。');
+      return;
+    }
+    var reader = new FileReader();
+    reader.onerror = function () {
+      showGeneralIconError('读取图片失败，请重试。');
+    };
+    reader.onload = function () {
+      var dataUrl = String(reader.result || '');
+      var m = /^data:image\/(png|jpeg|webp|x-icon|vnd\.microsoft\.icon);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+      if (!m) {
+        showGeneralIconError('图片数据格式无效，请重新选择。');
+        return;
+      }
+      var normalized = 'data:' + UPLOAD_KIND_TO_MIME[kind] + ';base64,' + m[2];
+      if (!validateIconDataUrl(normalized)) {
+        showGeneralIconError('图片内容与格式不匹配或已损坏，请重新选择。');
+        return;
+      }
+      gen.draft.icon_mode = 'upload';
+      gen.draft.icon_data_url = normalized;
+      gen.uploadError = '';
+      markGeneralDirty();
+      syncGeneralIconControls();
+      updateGeneralPreview();
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function removeGeneralUpload() {
+    var gen = state.general;
+    gen.draft.icon_data_url = '';
+    gen.draft.icon_mode = 'preset';
+    gen.uploadError = '';
+    if (dom.generalIconFile) dom.generalIconFile.value = '';
+    clearFieldError(dom.generalIconError);
+    markGeneralDirty();
+    syncGeneralIconControls();
+    updateGeneralPreview();
+  }
+
+  function validateGeneralDraft() {
+    var errors = [];
+    var nameRaw = dom.generalSiteName ? dom.generalSiteName.value : '';
+    var name = nameRaw.trim();
+    if (/[\u0000-\u001f\u007f]/.test(nameRaw)) {
+      errors.push({ field: 'site_name', el: dom.generalSiteName, errEl: dom.generalSiteNameError, msg: '网站名称不能包含控制字符。' });
+    } else if (runeCount(name) < 1 || runeCount(name) > 40) {
+      errors.push({ field: 'site_name', el: dom.generalSiteName, errEl: dom.generalSiteNameError, msg: '网站名称需为 1–40 个字符（当前 ' + runeCount(name) + ' 个）。' });
+    }
+    var tagRaw = dom.generalSiteTag ? dom.generalSiteTag.value : '';
+    var tag = tagRaw.trim();
+    if (/[\u0000-\u001f\u007f]/.test(tagRaw)) {
+      errors.push({ field: 'site_tag', el: dom.generalSiteTag, errEl: dom.generalSiteTagError, msg: '角标不能包含控制字符。' });
+    } else if (runeCount(tag) > 16) {
+      errors.push({ field: 'site_tag', el: dom.generalSiteTag, errEl: dom.generalSiteTagError, msg: '角标最多 16 个字符（当前 ' + runeCount(tag) + ' 个）。' });
+    }
+    var repoRaw = dom.generalRepoUrl ? dom.generalRepoUrl.value : '';
+    var repo = repoRaw.trim();
+    if (repo !== '') {
+      if (/[\u0000-\u001f\u007f\s]/.test(repoRaw)) {
+        errors.push({ field: 'repo_url', el: dom.generalRepoUrl, errEl: dom.generalRepoUrlError, msg: '开源仓库地址不能包含空白或控制字符。' });
+      } else if (runeCount(repo) > 256) {
+        errors.push({ field: 'repo_url', el: dom.generalRepoUrl, errEl: dom.generalRepoUrlError, msg: '开源仓库地址最长 256 个字符。' });
+      } else if (!safeHttpsUrl(repo)) {
+        errors.push({ field: 'repo_url', el: dom.generalRepoUrl, errEl: dom.generalRepoUrlError, msg: '请输入有效的 HTTPS 地址（不支持账号密码）。' });
+      }
+    }
+    var d = state.general.draft;
+    var iconMode = d.icon_mode === 'upload' ? 'upload' : 'preset';
+    var iconPreset = presetIdValid(d.icon_preset) ? d.icon_preset : 'shield_pulse';
+    var iconDataUrl = d.icon_data_url || '';
+    if (iconMode === 'upload' && iconDataUrl !== '' && !validateIconDataUrl(iconDataUrl)) {
+      errors.push({ field: 'icon', el: dom.generalIconChoose, errEl: dom.generalIconError, msg: '图标图片无效，请重新上传。' });
+    }
+    if (iconMode === 'preset') iconDataUrl = '';
+    var pageSize = Number(dom.generalDefaultPageSize ? dom.generalDefaultPageSize.value : 20);
+    if (PAGE_SIZE_OPTIONS.indexOf(pageSize) === -1) {
+      errors.push({ field: 'default_page_size', el: dom.generalDefaultPageSize, errEl: null, msg: '默认每页条数无效。' });
+    }
+    var view = dom.generalDefaultProductView ? dom.generalDefaultProductView.value : 'list';
+    if (view !== 'list' && view !== 'card') {
+      errors.push({ field: 'default_product_view', el: dom.generalDefaultProductView, errEl: null, msg: '默认看板视图无效。' });
+    }
+    return {
+      ok: errors.length === 0,
+      errors: errors,
+      payload: {
+        site_name: name,
+        site_tag: tag,
+        icon_mode: iconMode,
+        icon_preset: iconPreset,
+        icon_data_url: iconDataUrl,
+        repo_url: repo,
+        default_page_size: pageSize,
+        default_product_view: view
+      }
+    };
+  }
+
+  function mapServerErrorToField(msg) {
+    var m = String(msg || '');
+    var lower = m.toLowerCase();
+    if (lower.indexOf('site_name') !== -1 || m.indexOf('网站名称') !== -1) return { field: 'site_name', el: dom.generalSiteName, errEl: dom.generalSiteNameError, msg: m };
+    if (lower.indexOf('site_tag') !== -1 || m.indexOf('角标') !== -1) return { field: 'site_tag', el: dom.generalSiteTag, errEl: dom.generalSiteTagError, msg: m };
+    if (lower.indexOf('icon') !== -1 || m.indexOf('图标') !== -1) return { field: 'icon', el: dom.generalIconChoose, errEl: dom.generalIconError, msg: m };
+    if (lower.indexOf('repo_url') !== -1 || lower.indexOf('repo') !== -1 || m.indexOf('仓库') !== -1) return { field: 'repo_url', el: dom.generalRepoUrl, errEl: dom.generalRepoUrlError, msg: m };
+    if (lower.indexOf('default_page_size') !== -1 || m.indexOf('每页') !== -1) return { field: 'default_page_size', el: dom.generalDefaultPageSize, errEl: null, msg: m };
+    if (lower.indexOf('default_product_view') !== -1 || m.indexOf('视图') !== -1) return { field: 'default_product_view', el: dom.generalDefaultProductView, errEl: null, msg: m };
+    return null;
+  }
+
+  function submitGeneralForm(ev) {
+    if (ev) ev.preventDefault();
+    var gen = state.general;
+    if (gen.saving) return;
+    var v = validateGeneralDraft();
+    if (!v.ok) {
+      showGeneralErrors(v.errors);
+      return;
+    }
+    clearGeneralErrors();
+    gen.saving = true;
+    gen.saveSeq++;
+    updateGeneralStatus();
+    api('/api/v1/settings/general', { method: 'PUT', body: v.payload }).then(function (res) {
+      var body = res.body || {};
+      var saved = cloneGeneralSettings(body.settings || v.payload);
+      gen.saving = false;
+      gen.loaded = true;
+      gen.error = '';
+      gen.dirty = false;
+      gen.lastSavedAt = Date.now();
+      state.general.draft = cloneGeneralSettings(saved);
+      applyGeneralSettings(saved);
+      fillGeneralForm(saved);
+      updateGeneralStatus();
+      renderGeneralLoadError();
+      renderBanners();
+      toast('通用设置已保存', 'success');
+    }, function (err) {
+      gen.saving = false;
+      var msg = (err && err.message) || '保存失败';
+      var fieldErr = mapServerErrorToField(msg);
+      if (fieldErr) {
+        showGeneralErrors([fieldErr]);
+      } else if (dom.generalFormError) {
+        dom.generalFormError.textContent = '保存失败：' + msg;
+        dom.generalFormError.hidden = false;
+        try { dom.generalFormError.focus(); } catch (e) { /* ignore */ }
+      }
+      updateGeneralStatus();
+      toast('保存通用设置失败：' + msg, 'error');
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+   * M7 — Product list/card view toggle
+   * ---------------------------------------------------------------------- */
+
+  function renderProductViewToggle() {
+    if (!dom.productViewToggle) return;
+    var view = effectiveProductView();
+    $all('button[data-product-view]', dom.productViewToggle).forEach(function (btn) {
+      var active = btn.getAttribute('data-product-view') === view;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function setProductView(view) {
+    if (view !== 'list' && view !== 'card') return;
+    state.productViewOverride = view;
+    writeStoredProductView(view);
+    renderProductViewToggle();
+    renderProducts();
   }
 
   /* ------------------------------------------------------------------------
@@ -1605,10 +2839,7 @@
     }
     updateRefreshBtn();
 
-    var stats = computeStats(data);
-    document.title = stats.in_stock > 0
-      ? '(' + stats.in_stock + ' 有货) GreenCloud 库存监控'
-      : 'GreenCloud 库存监控';
+    applyDocumentTitle();
     updateCountdown();
     updateNavDots();
   }
@@ -1702,6 +2933,8 @@
     if (state.smtpTestCooldownUntil) updateSmtpTestCooldown();
     updateSyncNote();
     maybeAutoRefreshLogs();
+    maybeAutoRefreshEvents();
+    maybeAutoRefreshNotifications();
   }
 
   /* ------------------------------------------------------------------------
@@ -1822,6 +3055,20 @@
           []
         ));
       }
+    }
+
+    if (state.general.error && !state.general.loaded) {
+      nodes.push(alertRibbonNode(
+        'warn',
+        'alert',
+        [el('span', { text: '通用设置加载失败，当前使用内置默认值浏览：' + state.general.error })],
+        [el('button', {
+          type: 'button',
+          'class': 'btn btn-secondary btn-sm',
+          text: '重试加载',
+          onclick: function () { retryGeneralLoad(); }
+        })]
+      ));
     }
 
     if (!state.connected) {
@@ -2167,6 +3414,7 @@
     for (var i = 0; i < keys.length; i++) {
       state.filters[keys[i]] = patch[keys[i]];
     }
+    state.pagers.products.page = 1;
     writeFiltersToUrl();
     syncFilterSelectValues();
     renderKpis();
@@ -2177,6 +3425,7 @@
 
   function resetFilters() {
     state.filters = { q: '', stock: 'all', location: '', cycle: '', sort: 'default', watched: false };
+    state.pagers.products.page = 1;
     if (dom.filterQ) dom.filterQ.value = '';
     writeFiltersToUrl();
     syncFilterSelectValues();
@@ -2347,19 +3596,10 @@
     ];
   }
 
-  function buildRow(p) {
-    var watchedOn = !!(p.watch && p.watch.enabled);
-    var expanded = !!state.expanded[p.id];
-    var row = el('div', {
-      'class': 'product-row product-grid' + (watchedOn ? ' is-watched' : '') + (expanded ? ' is-expanded' : ''),
-      role: 'row',
-      dataset: { productId: String(p.id) }
-    });
-
-    /* 1) Watch toggle */
+  function buildWatchToggle(p, watchedOn, extraCls) {
     var watchBtn = el('button', {
       type: 'button',
-      'class': 'watch-toggle' + (watchedOn ? ' is-on' : ''),
+      'class': 'watch-toggle' + (watchedOn ? ' is-on' : '') + (extraCls ? ' ' + extraCls : ''),
       'aria-pressed': watchedOn ? 'true' : 'false',
       'aria-label': (watchedOn ? '关闭 ' : '开启 ') + (p.name || ('#' + p.external_id)) + ' 的监控',
       title: watchedOn ? '已监控 · 点击关闭' : '点击开启监控',
@@ -2374,10 +3614,10 @@
       watchBtn.disabled = true;
       onToggleWatch(p, !watchedOn, watchBtn);
     });
-    var watchCell = el('div', { 'class': 'c-watch', role: 'cell' }, watchBtn);
+    return watchBtn;
+  }
 
-    /* 2) Name + PID + badges + location */
-    var meta = el('span', { 'class': 'pid-badge', text: '#' + (p.external_id || p.id) });
+  function buildProductBadges(p, watchedOn) {
     var badges = [];
     if (watchedOn) badges.push(el('span', { 'class': 'badge badge-watched', text: '已监控' }));
     if (p.identity_suspect) badges.push(el('span', { 'class': 'badge badge-danger', text: '疑似换品' }));
@@ -2385,6 +3625,25 @@
     else if (p.presence === 'archived') badges.push(el('span', { 'class': 'badge badge-muted', text: '已归档' }));
     else if (p.presence && p.presence !== 'active') badges.push(el('span', { 'class': 'badge badge-muted', text: '状态：' + p.presence }));
     if (p.stale) badges.push(el('span', { 'class': 'badge badge-stale', text: '数据过期' }));
+    return badges;
+  }
+
+  function buildRow(p) {
+    var watchedOn = !!(p.watch && p.watch.enabled);
+    var expanded = !!state.expanded[p.id];
+    var row = el('div', {
+      'class': 'product-row product-grid' + (watchedOn ? ' is-watched' : '') + (expanded ? ' is-expanded' : ''),
+      role: 'row',
+      dataset: { productId: String(p.id) }
+    });
+
+    /* 1) Watch toggle */
+    var watchBtn = buildWatchToggle(p, watchedOn);
+    var watchCell = el('div', { 'class': 'c-watch', role: 'cell' }, watchBtn);
+
+    /* 2) Name + PID + badges + location */
+    var meta = el('span', { 'class': 'pid-badge', text: '#' + (p.external_id || p.id) });
+    var badges = buildProductBadges(p, watchedOn);
 
     var locIco = el('span', { 'class': 'loc-ico', 'aria-hidden': 'true' });
     var pinIc = svgIcon('pin');
@@ -2460,6 +3719,105 @@
     return row;
   }
 
+  function buildProductCard(p) {
+    var watchedOn = !!(p.watch && p.watch.enabled);
+    var expanded = !!state.expanded[p.id];
+    var stockState = String(p.stock_state || 'unknown').replace(/[^a-z0-9_]/gi, '') || 'unknown';
+    var card = el('div', {
+      'class': 'product-card card-stock-' + stockState + (watchedOn ? ' is-watched' : '') + (expanded ? ' is-expanded' : ''),
+      role: 'listitem',
+      dataset: { productId: String(p.id) }
+    });
+
+    /* Header: location pill + name + PID + badges + watch bell */
+    var locIco = el('span', { 'class': 'card-loc-ico', 'aria-hidden': 'true' });
+    var pinIc = svgIcon('pin');
+    if (pinIc) locIco.appendChild(pinIc);
+    var locPill = el('span', { 'class': 'card-loc-pill' },
+      locIco,
+      el('span', { text: p.location_display || p.location_key || '机房未注明' })
+    );
+    var titleWrap = el('div', { 'class': 'card-title-wrap' },
+      el('span', { 'class': 'card-name', text: p.name || '（未命名机型）' }),
+      el('span', { 'class': 'pid-badge', text: '#' + (p.external_id || p.id) })
+    );
+    var badges = buildProductBadges(p, watchedOn);
+    var headMain = el('div', { 'class': 'card-head-main' },
+      locPill,
+      titleWrap,
+      badges.length ? el('div', { 'class': 'card-badges' }, badges) : null
+    );
+    var watchBtn = buildWatchToggle(p, watchedOn, 'card-watch-toggle');
+    var header = el('div', { 'class': 'card-head' }, headMain, watchBtn);
+
+    /* Middle: 2×2 compact spec grid */
+    var specLabels = ['CPU', 'RAM', '硬盘', '流量'];
+    var specGrid = el('div', { 'class': 'card-spec-grid' });
+    productSpecChips(p).forEach(function (s, idx) {
+      specGrid.appendChild(el('div', { 'class': 'card-spec' },
+        el('span', { 'class': 'card-spec-k', text: specLabels[idx] || s.k }),
+        el('span', { 'class': 'card-spec-v', text: s.v, title: s.v })
+      ));
+    });
+
+    /* Bottom: price + cycle | stock badge + detail + order link */
+    var priceText = p.price_raw || (p.price_minor !== null && p.price_minor !== undefined ? formatPriceMinor(p.price_minor) : '价格未注明');
+    var priceBox = el('div', { 'class': 'card-price' },
+      el('div', { 'class': 'price-main', text: priceText, title: priceText }),
+      el('div', { 'class': 'price-cycle', text: priceCycleText(p), title: priceCycleText(p) })
+    );
+    var stockChildren = [buildStockBadge(p)];
+    if (p.stale) stockChildren.push(el('span', { 'class': 'stock-sub', text: '数据已过期' }));
+    if (p.stock_state === 'unknown' && p.parse_reason) {
+      stockChildren.push(el('span', { 'class': 'stock-sub', text: p.parse_reason, title: p.parse_reason }));
+    }
+    var stockBox = el('div', { 'class': 'card-stock-box' }, stockChildren);
+
+    var detailBtn = el('button', {
+      type: 'button',
+      'class': 'btn btn-secondary btn-sm card-detail-btn expand-btn',
+      'aria-expanded': expanded ? 'true' : 'false',
+      'aria-controls': 'product-drawer-' + p.id,
+      'aria-label': (expanded ? '收起 ' : '展开 ') + (p.name || '') + ' 详情',
+      'data-focus-key': 'expand-' + p.id,
+      title: expanded ? '收起详情' : '展开完整规格与监控规则',
+      text: '详情'
+    });
+    detailBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      toggleExpand(p);
+    });
+
+    var isBuy = p.stock_state === 'in_stock';
+    var orderCls = 'action-link card-order-link ' + (isBuy ? 'action-buy' : 'action-view');
+    var orderLink = externalAnchor(p.order_url, orderCls, 'Order Now ↗', null);
+    if (orderLink) {
+      orderLink.title = isBuy ? '前往原站下单（新窗口）' : '前往原站查看机型（新窗口）';
+      orderLink.setAttribute('data-focus-key', 'order-' + p.id);
+      orderLink.addEventListener('click', function (ev) { ev.stopPropagation(); });
+    } else {
+      orderLink = el('span', {
+        'class': 'action-link action-disabled',
+        title: '下单链接缺失或非 HTTPS，已禁用跳转',
+        text: 'Order Now 不可用'
+      });
+    }
+
+    var footer = el('div', { 'class': 'card-foot' },
+      priceBox,
+      el('div', { 'class': 'card-actions' }, stockBox, detailBtn, orderLink)
+    );
+
+    appendChildren(card, [header, specGrid, footer]);
+
+    card.addEventListener('click', function (ev) {
+      if (ev.target && ev.target.closest && ev.target.closest('a, button, input, label, select, textarea, .product-detail')) return;
+      toggleExpand(p);
+    });
+
+    return card;
+  }
+
   function rowSignature(p) {
     return JSON.stringify([
       p.name, p.external_id, p.location_display, p.location_key, p.stock_state, p.qty, p.qty_raw,
@@ -2485,35 +3843,47 @@
     }
   }
 
+  function attachDetailToNode(node, detail, isCard) {
+    if (!node || !detail) return;
+    if (isCard) {
+      if (detail.parentNode !== node) node.appendChild(detail);
+    } else if (node.parentNode && detail.previousElementSibling !== node) {
+      node.parentNode.insertBefore(detail, node.nextSibling);
+    }
+  }
+
   function toggleExpand(p) {
     var id = p.id;
-    var row = state.rowNodes[id];
-    if (!row) {
+    var node = state.rowNodes[id];
+    if (!node) {
       var found = dom.productList ? dom.productList.querySelector('[data-product-id="' + String(id) + '"]') : null;
-      if (found) row = found;
+      if (found) node = found;
     }
+    var isCard = !!(node && node.classList && node.classList.contains('product-card'));
     var detail = state.detailNodes[id];
     if (state.expanded[id]) {
       delete state.expanded[id];
-      if (row) {
-        row.classList.remove('is-expanded');
-        var eb = row.querySelector('.expand-btn');
+      if (node) {
+        node.classList.remove('is-expanded');
+        var eb = node.querySelector('.expand-btn');
         if (eb) {
           eb.setAttribute('aria-expanded', 'false');
           var lbl = eb.getAttribute('aria-label') || '';
           eb.setAttribute('aria-label', lbl.replace(/^收起/, '展开'));
+          if (isCard) eb.title = '展开完整规格与监控规则';
         }
       }
       if (detail) detail.hidden = true;
     } else {
       state.expanded[id] = true;
-      if (row) {
-        row.classList.add('is-expanded');
-        var eb2 = row.querySelector('.expand-btn');
+      if (node) {
+        node.classList.add('is-expanded');
+        var eb2 = node.querySelector('.expand-btn');
         if (eb2) {
           eb2.setAttribute('aria-expanded', 'true');
           var lbl2 = eb2.getAttribute('aria-label') || '';
           eb2.setAttribute('aria-label', lbl2.replace(/^展开/, '收起'));
+          if (isCard) eb2.title = '收起详情';
         }
       }
       if (!detail) {
@@ -2521,9 +3891,7 @@
         state.detailNodes[id] = detail;
       }
       detail.hidden = false;
-      if (row && detail.previousElementSibling !== row && row.parentNode) {
-        row.parentNode.insertBefore(detail, row.nextSibling);
-      }
+      attachDetailToNode(node, detail, isCard);
       updateDetailDynamic(detail, p);
       var box = detail.querySelector('[data-detail-events]');
       if (box) renderDetailEventsInto(box, p);
@@ -2671,6 +4039,18 @@
     var eventsBox = el('div', { 'class': 'detail-events', dataset: { detailEvents: String(p.id) } });
     right.appendChild(eventsBox);
     renderDetailEventsInto(eventsBox, p);
+    right.appendChild(el('div', { 'class': 'drawer-timeline-bar' },
+      el('button', {
+        type: 'button',
+        'class': 'btn btn-secondary btn-sm timeline-jump-btn',
+        'data-focus-key': 'timeline-' + p.id,
+        text: '查看完整时间线 →',
+        onclick: function (ev) {
+          ev.stopPropagation();
+          jumpToProductTimeline(p);
+        }
+      })
+    ));
 
     var orderBar = el('div', { 'class': 'drawer-order-bar' });
     var orderAnchor = externalAnchor(p.order_url, 'btn btn-ink btn-sm', '前往官网下单', 'external');
@@ -2705,12 +4085,21 @@
   function renderProducts() {
     if (!dom.productList) return;
     var data = state.data;
+    var view = effectiveProductView();
+    var isCard = view === 'card';
+    renderProductViewToggle();
+    if (dom.productHead) dom.productHead.hidden = isCard;
+    dom.productList.setAttribute('role', isCard ? 'list' : 'table');
+    dom.productList.setAttribute('aria-label', isCard ? '机型卡片' : '机型列表');
+    dom.productList.classList.toggle('is-card-view', isCard);
+
     if (!data) {
       dom.productList.replaceChildren();
       state.rowNodes = {};
       state.rowSigs = {};
       state.lastListKey = '';
       if (dom.resultCount) dom.resultCount.textContent = '—';
+      if (dom.pagerProducts) { dom.pagerProducts.hidden = true; dom.pagerProducts.replaceChildren(); }
       if (state.connected) {
         renderEmptyState('正在加载机型数据…', '首次数据加载中，请稍候。', []);
       } else {
@@ -2726,6 +4115,17 @@
     var filtered = getFilteredProducts();
     var total = (data.products || []).length;
     if (dom.resultCount) dom.resultCount.textContent = '显示 ' + filtered.length + ' / ' + total + ' 款机型';
+
+    var pageSize = effectivePageSize('products');
+    var meta = pagerMetaClient(filtered.length, state.pagers.products.page, pageSize);
+    state.pagers.products.page = meta.page;
+    var pageItems = pageSize === 0 ? filtered : filtered.slice((meta.page - 1) * pageSize, meta.page * pageSize);
+
+    renderPager(dom.pagerProducts, 'products', meta, {
+      ariaLabel: '机型列表分页',
+      onPage: function (p) { handleListPageChange('products', p); },
+      onPageSize: function (s) { handleListPageSizeChange('products', s); }
+    });
 
     if (!filtered.length) {
       dom.productList.replaceChildren();
@@ -2753,30 +4153,49 @@
       dom.productEmpty.replaceChildren();
     }
 
-    var listKey = JSON.stringify([filtered.map(function (p) { return p.id; }), state.filters.stock, state.filters.location, state.filters.cycle, state.filters.sort, state.filters.watched, state.filters.q.trim()]);
+    var listKey = JSON.stringify([
+      view,
+      meta.page,
+      pageSize,
+      pageItems.map(function (p) { return p.id; }),
+      state.filters.stock, state.filters.location, state.filters.cycle, state.filters.sort, state.filters.watched, state.filters.q.trim()
+    ]);
     var focusKey = captureFocusKey();
 
+    function buildNode(p) {
+      return isCard ? buildProductCard(p) : buildRow(p);
+    }
+
+    function ensureDetail(p) {
+      var detail = state.detailNodes[p.id];
+      if (!detail) {
+        detail = buildDetailEl(p);
+        state.detailNodes[p.id] = detail;
+      } else {
+        updateDetailDynamic(detail, p);
+      }
+      detail.hidden = false;
+      return detail;
+    }
+
     if (listKey !== state.lastListKey) {
-      /* Full rebuild on filter/sort change; reuse expanded drawer DOM nodes */
+      /* Full rebuild on filter/sort/page/view change; reuse expanded drawer DOM nodes */
       var frag = document.createDocumentFragment();
       var newRowNodes = {};
       var newRowSigs = {};
-      filtered.forEach(function (p) {
-        var row = buildRow(p);
+      pageItems.forEach(function (p) {
+        var node = buildNode(p);
         var sig = rowSignature(p);
-        newRowNodes[p.id] = row;
+        newRowNodes[p.id] = node;
         newRowSigs[p.id] = sig;
-        frag.appendChild(row);
+        frag.appendChild(node);
         if (state.expanded[p.id]) {
-          var detail = state.detailNodes[p.id];
-          if (!detail) {
-            detail = buildDetailEl(p);
-            state.detailNodes[p.id] = detail;
+          var detail = ensureDetail(p);
+          if (isCard) {
+            node.appendChild(detail);
           } else {
-            updateDetailDynamic(detail, p);
+            frag.appendChild(detail);
           }
-          detail.hidden = false;
-          frag.appendChild(detail);
         }
       });
       state.rowNodes = newRowNodes;
@@ -2787,47 +4206,36 @@
       return;
     }
 
-    /* Same list: patch changed rows only, keep expanded drawers untouched */
-    filtered.forEach(function (p) {
+    /* Same list: patch changed rows/cards only, keep expanded drawers untouched */
+    pageItems.forEach(function (p) {
       var sig = rowSignature(p);
-      var row = state.rowNodes[p.id];
-      if (row && row.isConnected && state.rowSigs[p.id] === sig) {
+      var node = state.rowNodes[p.id];
+      if (node && node.isConnected && state.rowSigs[p.id] === sig) {
         if (state.expanded[p.id]) {
           var d0 = state.detailNodes[p.id];
-          if (d0 && d0.previousElementSibling !== row && row.parentNode) {
-            row.parentNode.insertBefore(d0, row.nextSibling);
-          }
+          attachDetailToNode(node, d0, isCard);
         }
         return;
       }
       var activeKey = captureFocusKey();
-      var newRow = buildRow(p);
-      if (row && row.parentNode) {
-        row.parentNode.replaceChild(newRow, row);
+      var newNode = buildNode(p);
+      if (node && node.parentNode) {
+        node.parentNode.replaceChild(newNode, node);
       } else {
-        dom.productList.appendChild(newRow);
+        dom.productList.appendChild(newNode);
       }
-      state.rowNodes[p.id] = newRow;
+      state.rowNodes[p.id] = newNode;
       state.rowSigs[p.id] = sig;
       if (state.expanded[p.id]) {
-        var detail = state.detailNodes[p.id];
-        if (!detail) {
-          detail = buildDetailEl(p);
-          state.detailNodes[p.id] = detail;
-        } else {
-          updateDetailDynamic(detail, p);
-        }
-        detail.hidden = false;
-        if (newRow.parentNode && detail.previousElementSibling !== newRow) {
-          newRow.parentNode.insertBefore(detail, newRow.nextSibling);
-        }
+        var detail2 = ensureDetail(p);
+        attachDetailToNode(newNode, detail2, isCard);
       }
       restoreFocusKey(activeKey);
     });
 
-    /* Remove rows that vanished (e.g. product removed) while preserving order */
+    /* Remove nodes that vanished (e.g. product removed or page changed) while preserving order */
     Object.keys(state.rowNodes).forEach(function (idKey) {
-      var exists = filtered.some(function (p) { return String(p.id) === idKey; });
+      var exists = pageItems.some(function (p) { return String(p.id) === idKey; });
       if (!exists) {
         var r = state.rowNodes[idKey];
         if (r && r.parentNode) r.parentNode.removeChild(r);
@@ -3487,7 +4895,7 @@
    * View 2 — History: stock event timeline
    * ---------------------------------------------------------------------- */
 
-  function setHistorySubtab(sub) {
+  function setHistorySubtab(sub, opts) {
     state.historySubtab = sub === 'notifications' ? 'notifications' : 'events';
     var isEvents = state.historySubtab === 'events';
     $all('.subtab-btn').forEach(function (btn) {
@@ -3497,58 +4905,312 @@
     });
     if (dom.subtabEvents) dom.subtabEvents.hidden = !isEvents;
     if (dom.subtabNotifications) dom.subtabNotifications.hidden = isEvents;
-    if (dom.eventKind) dom.eventKind.hidden = !isEvents;
+    if (dom.historyEventsFilters) dom.historyEventsFilters.hidden = !isEvents;
     if (dom.notifStatus) dom.notifStatus.hidden = isEvents;
+    if (opts && opts.skipLoad) return;
     if (isEvents) {
-      if (!state.historyLoaded.events && !state.events.loading) loadEvents(true);
+      if (!state.historyLoaded.events && !state.events.loading) loadEvents({ clear: true });
+      else if (!state.events.loading) renderEvents();
     } else {
-      if (!state.historyLoaded.notifications && !state.notifications.loading) loadNotifications();
+      if (!state.historyLoaded.notifications && !state.notifications.loading) loadNotifications({ clear: true });
+      else if (!state.notifications.loading) renderNotifications();
     }
   }
 
-  function updateEventsMoreBtn() {
-    var ev = state.events;
-    if (!dom.btnEventsMore) return;
-    dom.btnEventsMore.hidden = !ev.nextCursor;
-    dom.btnEventsMore.disabled = !!ev.loading;
-    dom.btnEventsMore.textContent = ev.loading ? '加载中…' : '加载更多';
+  /* ---- Events: server-side page mode + multi-dimensional filters ---- */
+
+  var eventSearchTimer = null;
+  var eventComposing = false;
+
+  function cancelEventSearchTimer() {
+    if (eventSearchTimer) {
+      clearTimeout(eventSearchTimer);
+      eventSearchTimer = null;
+    }
   }
 
-  function loadEvents(reset) {
+  function hasEventFilters() {
     var ev = state.events;
-    if (ev.loading && !reset) return;
-    var seq = ++ev.seq;
-    if (reset) {
-      ev.items = [];
-      ev.nextCursor = '';
-      ev.error = '';
-    }
-    ev.loading = true;
-    renderEvents();
+    return !!(ev.location || ev.kind || ev.q.trim() || ev.locked);
+  }
 
+  function buildEventsParams(page, size) {
+    var ev = state.events;
     var params = new URLSearchParams();
-    params.set('limit', '30');
+    params.set('page', String(page));
+    params.set('page_size', String(size));
     if (ev.kind) params.set('kind', ev.kind);
-    if (!reset && ev.nextCursor) params.set('cursor', ev.nextCursor);
+    if (ev.location) params.set('location', ev.location);
+    if (ev.locked && ev.locked.id !== null && ev.locked.id !== undefined) {
+      params.set('product_id', String(ev.locked.id));
+    } else if (ev.q.trim()) {
+      params.set('q', trimRunes(ev.q.trim(), 100));
+    }
+    return params;
+  }
 
-    api('/api/v1/events?' + params.toString())
+  function updateEventsCappedNote() {
+    updateCappedNote(dom.eventsCappedNote, state.events.meta);
+  }
+
+  function renderEventsPager() {
+    var ev = state.events;
+    var meta = ev.meta;
+    if (!meta.loaded) {
+      renderPager(dom.pagerEvents, 'events', { page: 1, pageSize: effectivePageSize('events'), totalPages: 1, total: 0, start: 0, end: 0 }, { hidden: true });
+      return;
+    }
+    var pm = buildServerPagerMeta('events', meta, ev.items.length);
+    renderPager(dom.pagerEvents, 'events', pm, {
+      ariaLabel: '库存变动分页',
+      onPage: function (p) { handleListPageChange('events', p); },
+      onPageSize: function (s) { handleListPageSizeChange('events', s); }
+    });
+  }
+
+  function updateEventsNewBar() {
+    if (!dom.eventsNewBar || !dom.btnEventsNew) return;
+    var ev = state.events;
+    if (!ev.pending) {
+      dom.eventsNewBar.hidden = true;
+      return;
+    }
+    dom.eventsNewBar.hidden = false;
+    dom.btnEventsNew.textContent = '有 ' + (ev.pending.newCount || 1) + ' 条新变动，点击更新';
+  }
+
+  function applyEventsPending() {
+    var ev = state.events;
+    if (!ev.pending) return;
+    ev.items = ev.pending.items;
+    ev.meta = ev.pending.meta;
+    state.pagers.events.page = ev.meta.page;
+    ev.pending = null;
+    updateEventsNewBar();
+    renderEvents();
+  }
+
+  function loadEvents(opts) {
+    var ev = state.events;
+    var o = opts || {};
+    var pg = state.pagers.events;
+    var silent = !!o.silent;
+    var size = effectivePageSize('events');
+    var page = pg.page || 1;
+    if (!silent) {
+      ev.loading = true;
+      ev.error = '';
+      ev.pending = null;
+      updateEventsNewBar();
+      if (o.clear) {
+        ev.items = [];
+        ev.meta = makeListMeta(size);
+      }
+      renderEvents();
+    }
+    var seq = ++ev.seq;
+    api('/api/v1/events?' + buildEventsParams(page, size).toString())
       .then(function (res) {
         if (seq !== ev.seq) return;
         var body = res.body || {};
         var list = Array.isArray(body.events) ? body.events : [];
-        ev.items = reset ? list : ev.items.concat(list);
-        ev.nextCursor = body.next_cursor || '';
+        var meta = parseServerMeta(body, list, size);
+        ev.loading = false;
         ev.error = '';
+        ev.lastFetchAt = Date.now();
+        pg.page = meta.page;
+        if (silent) {
+          applySilentHistoryUpdate('events', list, meta);
+          return;
+        }
+        ev.items = list;
+        ev.meta = meta;
+        ev.pending = null;
         state.historyLoaded.events = true;
+        updateEventsNewBar();
+        renderEvents();
       }, function (err) {
         if (seq !== ev.seq) return;
-        ev.error = err.message || '加载失败';
-      })
-      .then(function () {
-        if (seq !== ev.seq) return;
         ev.loading = false;
+        ev.lastFetchAt = Date.now();
+        if (silent) return;
+        ev.error = (err && err.message) || '加载失败';
+        if (!o.clear && ev.meta.loaded) pg.page = ev.meta.page;
         renderEvents();
       });
+  }
+
+  function resetEventsAndLoad() {
+    state.pagers.events.page = 1;
+    if (state.view === 'history' && state.historySubtab === 'events') {
+      loadEvents({ clear: true });
+    } else {
+      state.historyLoaded.events = false;
+    }
+  }
+
+  function updateEventLockedBadge() {
+    var locked = state.events.locked;
+    if (!dom.eventLockedBadge) return;
+    if (locked) {
+      dom.eventLockedBadge.hidden = false;
+      if (dom.eventLockedText) {
+        var pid = (locked.externalId !== undefined && locked.externalId !== null && String(locked.externalId) !== '') ? String(locked.externalId) : String(locked.id);
+        dom.eventLockedText.textContent = '已锁定机型 · PID ' + pid;
+      }
+      if (dom.btnUnlockEventProduct) dom.btnUnlockEventProduct.setAttribute('aria-label', '解除机型锁定：' + (locked.name || ('#' + locked.id)));
+    } else {
+      dom.eventLockedBadge.hidden = true;
+      if (dom.eventLockedText) dom.eventLockedText.textContent = '';
+    }
+  }
+
+  function syncEventFilterControls() {
+    var ev = state.events;
+    if (dom.eventLocation) {
+      var locVal = ev.location || '';
+      var hasOpt = Array.prototype.some.call(dom.eventLocation.options, function (o) { return o.value === locVal; });
+      if (!hasOpt && locVal) dom.eventLocation.appendChild(el('option', { value: locVal, text: locVal }));
+      dom.eventLocation.value = locVal;
+    }
+    if (dom.eventKind) dom.eventKind.value = ev.kind || '';
+    if (dom.btnClearEventQ) dom.btnClearEventQ.hidden = !(dom.eventQ && dom.eventQ.value);
+    updateEventLockedBadge();
+  }
+
+  function populateEventFilterOptions() {
+    if (!dom.eventLocation && !dom.eventProductList) return;
+    var products = (state.data && Array.isArray(state.data.products)) ? state.data.products : [];
+    var locMap = {};
+    for (var i = 0; i < products.length; i++) {
+      var p = products[i];
+      if (!p) continue;
+      var rawKey = (p.location_key === null || p.location_key === undefined) ? '' : String(p.location_key).trim();
+      if (rawKey && !locMap[rawKey]) {
+        var disp = (p.location_display === null || p.location_display === undefined) ? '' : String(p.location_display).trim();
+        locMap[rawKey] = disp || rawKey;
+      }
+    }
+    var keys = Object.keys(locMap).sort(function (a, b) {
+      return String(locMap[a]).localeCompare(String(locMap[b]), 'zh-CN');
+    });
+    var curLoc = state.events.location || '';
+    if (curLoc && keys.indexOf(curLoc) === -1) {
+      keys.unshift(curLoc);
+      locMap[curLoc] = curLoc;
+    }
+    var datalistEntries = [];
+    for (var j = 0; j < products.length; j++) {
+      var pr = products[j];
+      if (!pr) continue;
+      var nm = (pr.name === null || pr.name === undefined) ? '' : String(pr.name).trim();
+      var pid = (pr.external_id === null || pr.external_id === undefined) ? '' : String(pr.external_id).trim();
+      var loc = (pr.location_display === null || pr.location_display === undefined) ? '' : String(pr.location_display).trim();
+      var locLabel = loc || '机房未注明';
+      if (nm) datalistEntries.push([nm, '#' + (pid || pr.id) + ' · ' + locLabel]);
+      if (pid) datalistEntries.push([pid, nm + ' · ' + locLabel]);
+    }
+    var sig = JSON.stringify([keys.map(function (k) { return [k, locMap[k]]; }), datalistEntries]);
+    if (sig === state.eventFilterOptionSig) {
+      syncEventFilterControls();
+      return;
+    }
+    state.eventFilterOptionSig = sig;
+    if (dom.eventLocation) {
+      var opts = [el('option', { value: '', text: '全部机房' })];
+      keys.forEach(function (k) { opts.push(el('option', { value: k, text: locMap[k] || k })); });
+      dom.eventLocation.replaceChildren();
+      appendChildren(dom.eventLocation, opts);
+    }
+    if (dom.eventProductList) {
+      dom.eventProductList.replaceChildren();
+      datalistEntries.forEach(function (entry) {
+        dom.eventProductList.appendChild(el('option', { value: entry[0], label: entry[1] }));
+      });
+    }
+    syncEventFilterControls();
+  }
+
+  function applyEventSearch() {
+    var raw = dom.eventQ ? dom.eventQ.value : '';
+    var trimmed = raw.trim();
+    if (runeCount(trimmed) > 100) {
+      trimmed = trimRunes(trimmed, 100);
+      if (dom.eventQ) dom.eventQ.value = trimmed;
+    }
+    if (dom.btnClearEventQ) dom.btnClearEventQ.hidden = !dom.eventQ.value;
+    var ev = state.events;
+    var wasLocked = !!ev.locked;
+    if (wasLocked) {
+      ev.locked = null;
+      updateEventLockedBadge();
+    }
+    if (!wasLocked && ev.q === trimmed) return;
+    ev.q = trimmed;
+    resetEventsAndLoad();
+  }
+
+  function scheduleEventSearch() {
+    cancelEventSearchTimer();
+    eventSearchTimer = setTimeout(function () {
+      eventSearchTimer = null;
+      if (eventComposing) return;
+      applyEventSearch();
+    }, 300);
+  }
+
+  function clearEventFilters() {
+    cancelEventSearchTimer();
+    eventComposing = false;
+    var ev = state.events;
+    ev.location = '';
+    ev.kind = '';
+    ev.q = '';
+    ev.locked = null;
+    if (dom.eventLocation) dom.eventLocation.value = '';
+    if (dom.eventKind) dom.eventKind.value = '';
+    if (dom.eventQ) dom.eventQ.value = '';
+    if (dom.btnClearEventQ) dom.btnClearEventQ.hidden = true;
+    updateEventLockedBadge();
+    resetEventsAndLoad();
+  }
+
+  function handleUnlockEventBadge() {
+    cancelEventSearchTimer();
+    state.events.locked = null;
+    state.events.q = '';
+    if (dom.eventQ) dom.eventQ.value = '';
+    if (dom.btnClearEventQ) dom.btnClearEventQ.hidden = true;
+    updateEventLockedBadge();
+    resetEventsAndLoad();
+  }
+
+  function jumpToProductTimeline(p) {
+    if (!p) return;
+    cancelEventSearchTimer();
+    eventComposing = false;
+    var ev = state.events;
+    ev.location = '';
+    ev.kind = '';
+    ev.q = '';
+    ev.locked = {
+      id: p.id,
+      name: p.name || ('#' + (p.external_id || p.id)),
+      externalId: (p.external_id === null || p.external_id === undefined) ? '' : String(p.external_id)
+    };
+    ev.pending = null;
+    updateEventsNewBar();
+    state.pagers.events.page = 1;
+    if (dom.eventLocation) dom.eventLocation.value = '';
+    if (dom.eventKind) dom.eventKind.value = '';
+    if (dom.eventQ) dom.eventQ.value = p.name || '';
+    if (dom.btnClearEventQ) dom.btnClearEventQ.hidden = !(dom.eventQ && dom.eventQ.value);
+    updateEventLockedBadge();
+    state.historySubtab = 'events';
+    state.historyLoaded.events = true;
+    setView('history');
+    setHistorySubtab('events', { skipLoad: true });
+    loadEvents({ clear: true });
   }
 
   function buildDeltaGroups(ev) {
@@ -3570,27 +5232,33 @@
     if (!dom.eventList) return;
     var ev = state.events;
     dom.eventList.replaceChildren();
+    updateEventsCappedNote();
+    renderEventsPager();
 
     if (ev.loading && !ev.items.length) {
       dom.eventList.appendChild(el('div', { 'class': 'detail-loading', text: '正在加载库存变动时间线…' }));
-      updateEventsMoreBtn();
       return;
     }
     if (ev.error && !ev.items.length) {
       dom.eventList.appendChild(el('div', { 'class': 'detail-error' },
         '加载失败：' + ev.error + ' ',
-        el('button', { type: 'button', 'class': 'btn btn-secondary btn-sm', text: '重试', onclick: function () { loadEvents(true); } })
+        el('button', { type: 'button', 'class': 'btn btn-secondary btn-sm', text: '重试', onclick: function () { loadEvents({ clear: true }); } })
       ));
-      updateEventsMoreBtn();
       return;
     }
     if (!ev.items.length) {
-      dom.eventList.appendChild(el('div', {
-        'class': 'detail-empty',
-        text: ev.kind ? '该类型下暂无库存变动记录' : '暂无库存变动记录'
-      }));
-      updateEventsMoreBtn();
+      var emptyNode = el('div', { 'class': 'detail-empty' });
+      if (hasEventFilters()) {
+        emptyNode.appendChild(el('span', { text: '暂无符合条件的变动 ' }));
+        emptyNode.appendChild(el('button', { type: 'button', 'class': 'link-btn', text: '清除筛选', onclick: clearEventFilters }));
+      } else {
+        emptyNode.textContent = '暂无库存变动记录';
+      }
+      dom.eventList.appendChild(emptyNode);
       return;
+    }
+    if (ev.error) {
+      dom.eventList.appendChild(el('div', { 'class': 'detail-error', text: '刷新失败：' + ev.error + '（当前显示上次结果）' }));
     }
 
     ev.items.forEach(function (item) {
@@ -3599,54 +5267,117 @@
         document.createTextNode(((item && item.product_name) || '未知机型') + ' '),
         el('span', { 'class': 'pid-badge', text: '#' + ((item && item.external_id) || '—') })
       );
+      var locText = (item && item.location_display) || (item && item.location_key) || '机房未注明';
+      var locPill = el('span', { 'class': 'timeline-loc-pill', text: locText });
       dom.eventList.appendChild(el('div', { 'class': 'timeline-item' },
         el('span', { 'class': 'timeline-dot ' + eventKindClass(kind), 'aria-hidden': 'true' }),
         el('div', { 'class': 'timeline-card' },
           el('div', { 'class': 'timeline-top' },
             el('span', { 'class': 'badge kind-badge ' + eventKindClass(kind), text: eventKindLabel(kind) }),
             productLine,
+            locPill,
             el('time', { 'class': 'timeline-time', text: formatShanghai(item && item.observed_at) })
           ),
           el('div', { 'class': 'timeline-diff' }, buildDeltaGroups(item))
         )
       ));
     });
-
-    if (ev.error) {
-      dom.eventList.appendChild(el('div', { 'class': 'detail-error', text: '加载更多失败：' + ev.error }));
-    }
-    updateEventsMoreBtn();
   }
 
-  /* ------------------------------------------------------------------------
-   * View 2 — History: notification delivery records
-   * ---------------------------------------------------------------------- */
+  /* ---- Notifications: server-side page mode ---- */
 
-  function loadNotifications() {
+  function buildNotificationsParams(page, size) {
     var ns = state.notifications;
-    var seq = ++ns.seq;
-    ns.loading = true;
-    ns.error = '';
-    renderNotifications();
-
     var params = new URLSearchParams();
-    params.set('limit', '50');
+    params.set('page', String(page));
+    params.set('page_size', String(size));
     if (ns.status) params.set('status', ns.status);
+    return params;
+  }
 
-    api('/api/v1/notifications?' + params.toString())
+  function renderNotificationsPager() {
+    var ns = state.notifications;
+    var meta = ns.meta;
+    if (!meta.loaded) {
+      renderPager(dom.pagerNotifications, 'notifications', { page: 1, pageSize: effectivePageSize('notifications'), totalPages: 1, total: 0, start: 0, end: 0 }, { hidden: true });
+      return;
+    }
+    var pm = buildServerPagerMeta('notifications', meta, ns.items.length);
+    renderPager(dom.pagerNotifications, 'notifications', pm, {
+      ariaLabel: '发信记录分页',
+      onPage: function (p) { handleListPageChange('notifications', p); },
+      onPageSize: function (s) { handleListPageSizeChange('notifications', s); }
+    });
+  }
+
+  function updateNotifNewBar() {
+    if (!dom.notifNewBar || !dom.btnNotifNew) return;
+    var ns = state.notifications;
+    if (!ns.pending) {
+      dom.notifNewBar.hidden = true;
+      return;
+    }
+    dom.notifNewBar.hidden = false;
+    dom.btnNotifNew.textContent = '有 ' + (ns.pending.newCount || 1) + ' 条新发信记录，点击更新';
+  }
+
+  function applyNotificationsPending() {
+    var ns = state.notifications;
+    if (!ns.pending) return;
+    ns.items = ns.pending.items;
+    ns.meta = ns.pending.meta;
+    state.pagers.notifications.page = ns.meta.page;
+    ns.pending = null;
+    updateNotifNewBar();
+    renderNotifications();
+  }
+
+  function loadNotifications(opts) {
+    var ns = state.notifications;
+    var o = opts || {};
+    var pg = state.pagers.notifications;
+    var silent = !!o.silent;
+    var size = effectivePageSize('notifications');
+    var page = pg.page || 1;
+    if (!silent) {
+      ns.loading = true;
+      ns.error = '';
+      ns.pending = null;
+      updateNotifNewBar();
+      if (o.clear) {
+        ns.items = [];
+        ns.meta = makeListMeta(size);
+      }
+      renderNotifications();
+    }
+    var seq = ++ns.seq;
+    api('/api/v1/notifications?' + buildNotificationsParams(page, size).toString())
       .then(function (res) {
         if (seq !== ns.seq) return;
         var body = res.body || {};
-        ns.items = Array.isArray(body.notifications) ? body.notifications : [];
+        var list = Array.isArray(body.notifications) ? body.notifications : [];
+        var meta = parseServerMeta(body, list, size);
+        ns.loading = false;
         ns.error = '';
+        ns.lastFetchAt = Date.now();
+        pg.page = meta.page;
+        if (silent) {
+          applySilentHistoryUpdate('notifications', list, meta);
+          return;
+        }
+        ns.items = list;
+        ns.meta = meta;
+        ns.pending = null;
         state.historyLoaded.notifications = true;
+        updateNotifNewBar();
+        renderNotifications();
       }, function (err) {
         if (seq !== ns.seq) return;
-        ns.error = err.message || '加载失败';
-      })
-      .then(function () {
-        if (seq !== ns.seq) return;
         ns.loading = false;
+        ns.lastFetchAt = Date.now();
+        if (silent) return;
+        ns.error = (err && err.message) || '加载失败';
+        if (!o.clear && ns.meta.loaded) pg.page = ns.meta.page;
         renderNotifications();
       });
   }
@@ -3662,6 +5393,8 @@
     if (!dom.notifList) return;
     var ns = state.notifications;
     dom.notifList.replaceChildren();
+    updateCappedNote(dom.notificationsCappedNote, ns.meta);
+    renderNotificationsPager();
 
     if (ns.loading && !ns.items.length) {
       dom.notifList.appendChild(el('div', { 'class': 'detail-loading', text: '正在加载发信记录…' }));
@@ -3670,7 +5403,7 @@
     if (ns.error && !ns.items.length) {
       dom.notifList.appendChild(el('div', { 'class': 'detail-error' },
         '加载失败：' + ns.error + ' ',
-        el('button', { type: 'button', 'class': 'btn btn-secondary btn-sm', text: '重试', onclick: loadNotifications })
+        el('button', { type: 'button', 'class': 'btn btn-secondary btn-sm', text: '重试', onclick: function () { loadNotifications({ clear: true }); } })
       ));
       return;
     }
@@ -3680,6 +5413,9 @@
         text: ns.status ? '该状态下暂无发信记录' : '暂无发信记录'
       }));
       return;
+    }
+    if (ns.error) {
+      dom.notifList.appendChild(el('div', { 'class': 'detail-error', text: '刷新失败：' + ns.error + '（当前显示上次结果）' }));
     }
 
     ns.items.forEach(function (n) {
@@ -3765,6 +5501,94 @@
           });
       }
     });
+  }
+
+  /* ---- Silent refresh helpers for events / notifications ---- */
+
+  function listIdKey(item) {
+    if (!item) return '';
+    if (item.id !== undefined && item.id !== null) return String(item.id);
+    return '';
+  }
+
+  function isListBeingRead(host) {
+    if (!host) return false;
+    var active = document.activeElement;
+    if (active && host.contains && host.contains(active)) return true;
+    var y = (typeof window !== 'undefined') ? (window.scrollY || window.pageYOffset || 0) : 0;
+    return y > 160;
+  }
+
+  function applySilentHistoryUpdate(key, list, meta) {
+    var ls = key === 'events' ? state.events : state.notifications;
+    var oldIds = ls.items.map(listIdKey).join(',');
+    var newIds = list.map(listIdKey).join(',');
+    if (oldIds === newIds) {
+      ls.meta = meta;
+      ls.lastFetchAt = Date.now();
+      if (key === 'events') {
+        updateEventsCappedNote();
+        renderEventsPager();
+      } else {
+        updateCappedNote(dom.notificationsCappedNote, meta);
+        renderNotificationsPager();
+      }
+      return;
+    }
+    var host = key === 'events' ? dom.eventList : dom.notifList;
+    if (ls.items.length && isListBeingRead(host)) {
+      var oldSet = {};
+      ls.items.forEach(function (it) {
+        var k = listIdKey(it);
+        if (k) oldSet[k] = true;
+      });
+      var newCount = 0;
+      list.forEach(function (it) {
+        var k = listIdKey(it);
+        if (k && !oldSet[k]) newCount++;
+      });
+      if (newCount <= 0) newCount = 1;
+      ls.pending = { items: list, meta: meta, newCount: newCount };
+      ls.lastFetchAt = Date.now();
+      if (key === 'events') updateEventsNewBar();
+      else updateNotifNewBar();
+      return;
+    }
+    ls.items = list;
+    ls.meta = meta;
+    ls.pending = null;
+    ls.lastFetchAt = Date.now();
+    if (key === 'events') {
+      state.pagers.events.page = meta.page;
+      updateEventsNewBar();
+      renderEvents();
+    } else {
+      state.pagers.notifications.page = meta.page;
+      updateNotifNewBar();
+      renderNotifications();
+    }
+  }
+
+  function maybeAutoRefreshEvents() {
+    var ev = state.events;
+    if (document.visibilityState !== 'visible') return;
+    if (state.view !== 'history' || state.historySubtab !== 'events') return;
+    if (state.pagers.events.page !== 1) return;
+    if (ev.loading || ev.pending) return;
+    if (!state.historyLoaded.events) return;
+    if (Date.now() - ev.lastFetchAt < REFRESH_MS) return;
+    loadEvents({ silent: true });
+  }
+
+  function maybeAutoRefreshNotifications() {
+    var ns = state.notifications;
+    if (document.visibilityState !== 'visible') return;
+    if (state.view !== 'history' || state.historySubtab !== 'notifications') return;
+    if (state.pagers.notifications.page !== 1) return;
+    if (ns.loading || ns.pending) return;
+    if (!state.historyLoaded.notifications) return;
+    if (Date.now() - ns.lastFetchAt < REFRESH_MS) return;
+    loadNotifications({ silent: true });
   }
 
   /* ------------------------------------------------------------------------
@@ -4975,10 +6799,23 @@
     list.replaceChildren();
     var px = state.proxies;
     if (px.loading && !px.loaded) {
+      if (dom.pagerProxies) { dom.pagerProxies.hidden = true; dom.pagerProxies.replaceChildren(); }
       list.appendChild(el('div', { 'class': 'settings-placeholder', text: '正在加载代理列表…' }));
       return;
     }
-    if (px.error && !px.loaded) return;
+    if (px.error && !px.loaded) {
+      if (dom.pagerProxies) { dom.pagerProxies.hidden = true; dom.pagerProxies.replaceChildren(); }
+      return;
+    }
+    var pageSize = effectivePageSize('proxies');
+    var meta = pagerMetaClient(px.items.length, state.pagers.proxies.page, pageSize);
+    state.pagers.proxies.page = meta.page;
+    var pageItems = pageSize === 0 ? px.items : px.items.slice((meta.page - 1) * pageSize, meta.page * pageSize);
+    renderPager(dom.pagerProxies, 'proxies', meta, {
+      ariaLabel: '代理列表分页',
+      onPage: function (p) { handleListPageChange('proxies', p); },
+      onPageSize: function (s) { handleListPageSizeChange('proxies', s); }
+    });
     if (!px.items.length) {
       var addBtn = el('button', {
         type: 'button',
@@ -4994,7 +6831,7 @@
       ));
       return;
     }
-    px.items.forEach(function (p) {
+    pageItems.forEach(function (p) {
       list.appendChild(buildProxyItem(p));
     });
   }
@@ -5990,7 +7827,7 @@
       onclick: function () {
         clearCorrelationState(true);
         renderCorrBar();
-        if (state.view === 'logs') loadLogsInitial();
+        if (state.view === 'logs') loadLogsReset();
       }
     }));
   }
@@ -6015,20 +7852,20 @@
     if (state.view !== 'logs') {
       navigate('logs', { logsReload: true });
     } else {
-      loadLogsInitial();
+      loadLogsReset();
     }
   }
 
-  /* ---- Log loading modes: initial/filter, head refresh, load more ---- */
+  /* ---- Log loading: page mode (page / page_size) ---- */
 
-  function buildLogParams(beforeId) {
+  function buildLogParams(page, size) {
     var lg = state.logs;
     var params = new URLSearchParams();
+    params.set('page', String(page));
+    params.set('page_size', String(size));
     if (lg.module) params.set('module', lg.module);
     if (lg.level) params.set('level', lg.level);
     if (lg.q.trim()) params.set('q', lg.q.trim());
-    if (beforeId) params.set('before_id', String(beforeId));
-    params.set('limit', '100');
     return params;
   }
 
@@ -6037,322 +7874,217 @@
     return [lg.module, lg.level, lg.q.trim()].join('\u0001');
   }
 
-  function loadLogsInitial() {
-    var lg = state.logs;
-    var seq = ++lg.seq;
-    lg.error = '';
-    lg.loading = true;
-    lg.pending = [];
-    lg.gapIncomplete = false;
-    lg.gapCursor = 0;
-    updateLogsNewBar();
-    updateLogsSummary();
-    updateLogsMoreBtn();
-    if (!lg.items.length) renderLogs();
-
-    api('/api/v1/logs?' + buildLogParams(0).toString())
-      .then(function (res) {
-        if (seq !== lg.seq) return;
-        var body = res.body || {};
-        var list = Array.isArray(body.logs) ? body.logs : [];
-        lg.items = list;
-        lg.hasMore = !!body.has_more;
-        lg.historyHasMore = !!body.has_more;
-        lg.nextBeforeId = body.next_before_id || 0;
-        lg.historyCursor = body.next_before_id || 0;
-        lg.error = '';
-        lg.loadedOnce = true;
-        lg.lastFetchAt = Date.now();
-        lg.lastHeadAt = Date.now();
-      }, function (err) {
-        if (seq !== lg.seq) return;
-        lg.error = err.message || '加载日志失败';
-        lg.lastFetchAt = Date.now();
-      })
-      .then(function () {
-        if (seq !== lg.seq) return;
-        lg.loading = false;
-        renderLogs();
-        updateNavDots();
-      });
+  function loadLogsReset() {
+    state.pagers.logs.page = 1;
+    loadLogs({ clear: true });
   }
 
-  function refreshLogsHead(opts) {
+  function updateLogsCappedNote() {
+    updateCappedNote(dom.logsCappedNote, state.logs.meta);
+  }
+
+  function renderLogsPager() {
     var lg = state.logs;
-    var o = opts || {};
-    if (lg.headLoading || lg.loading) return;
-    if (!lg.loadedOnce) {
-      loadLogsInitial();
+    var meta = lg.meta;
+    if (!meta.loaded) {
+      renderPager(dom.pagerLogs, 'logs', { page: 1, pageSize: effectivePageSize('logs'), totalPages: 1, total: 0, start: 0, end: 0 }, { hidden: true });
       return;
     }
-    var seq = lg.seq;
-    lg.headLoading = true;
-    updateLogsSummary();
+    var pm = buildServerPagerMeta('logs', meta, lg.items.length);
+    renderPager(dom.pagerLogs, 'logs', pm, {
+      ariaLabel: '系统日志分页',
+      onPage: function (p) { handleListPageChange('logs', p); },
+      onPageSize: function (s) { handleListPageSizeChange('logs', s); }
+    });
+  }
 
-    api('/api/v1/logs?' + buildLogParams(0).toString())
-      .then(function (res) {
-        if (seq !== lg.seq) return null;
-        var body = res.body || {};
-        var firstPage = Array.isArray(body.logs) ? body.logs : [];
-        var existingIds = {};
-        for (var i = 0; i < lg.items.length; i++) {
-          if (lg.items[i]) existingIds[String(lg.items[i].id)] = true;
-        }
-        var pendingIds = {};
-        for (var p = 0; p < lg.pending.length; p++) {
-          if (lg.pending[p]) pendingIds[String(lg.pending[p].id)] = true;
-        }
-        var newLogs = [];
-        for (var j = 0; j < firstPage.length; j++) {
-          var item = firstPage[j];
-          if (!item || item.id === undefined || item.id === null) continue;
-          var idKey = String(item.id);
-          if (existingIds[idKey] || pendingIds[idKey]) continue;
-          pendingIds[idKey] = true;
-          newLogs.push(item);
-        }
+  function captureLogFocus() {
+    var active = document.activeElement;
+    if (!active || !dom.logList || !dom.logList.contains(active)) return null;
+    var item = active.closest ? active.closest('.log-item') : null;
+    if (!item) return null;
+    var info = { id: item.getAttribute('data-log-id') || '', role: 'head' };
+    if (active.classList && active.classList.contains('log-head')) info.role = 'head';
+    else if (active.classList && active.classList.contains('forensic-copy-btn')) info.role = 'copy';
+    return info;
+  }
 
-        var firstPageAllNew = firstPage.length > 0 && newLogs.length === firstPage.length;
-        var nextCursor = body.next_before_id || 0;
-        var hasMore = !!body.has_more;
-        var chain = Promise.resolve({ extra: [], gapIncomplete: false, gapCursor: 0 });
+  function restoreLogFocus(info) {
+    if (!info || !info.id || !dom.logList) return;
+    var item = dom.logList.querySelector('[data-log-id="' + String(info.id).replace(/"/g, '\\"') + '"]');
+    if (!item) return;
+    var target = info.role === 'copy' ? item.querySelector('.forensic-copy-btn') : item.querySelector('.log-head');
+    if (target && typeof target.focus === 'function') {
+      try { target.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+    }
+  }
 
-        if (newLogs.length && firstPageAllNew && hasMore && nextCursor && lg.items.length) {
-          chain = fillNewHeadGap(seq, nextCursor, existingIds, pendingIds, newLogs);
-        }
+  function captureListAnchor(container, selector) {
+    if (!container) return null;
+    var nodes = $all(selector, container);
+    if (!nodes.length) return null;
+    var anchorId = nodes[0].getAttribute('data-log-id') || nodes[0].getAttribute('data-product-id') || '';
+    return { id: anchorId, top: nodes[0].getBoundingClientRect().top };
+  }
 
-        return chain.then(function (gapRes) {
-          if (seq !== lg.seq) return;
-          var allNew = newLogs.concat(gapRes.extra || []);
+  function restoreListAnchor(container, selector, anchor) {
+    if (!container || !anchor || !anchor.id) return;
+    var node = container.querySelector('[data-log-id="' + String(anchor.id).replace(/"/g, '\\"') + '"]');
+    if (!node) return;
+    var delta = node.getBoundingClientRect().top - anchor.top;
+    if (Math.abs(delta) > 1) {
+      try { window.scrollBy(0, delta); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function loadLogs(opts) {
+    var lg = state.logs;
+    var o = opts || {};
+    var pg = state.pagers.logs;
+    var silent = !!o.silent;
+    var size = effectivePageSize('logs');
+    var page = pg.page || 1;
+    if (silent) {
+      if (page !== 1) return;
+      if (lg.loading || lg.silentLoading) return;
+      if (!lg.loadedOnce) return;
+      if (lg.pending) return;
+      var silentSeq = ++lg.seq;
+      lg.silentLoading = true;
+      var silentSize = size;
+      api('/api/v1/logs?' + buildLogParams(1, silentSize).toString())
+        .then(function (res) {
+          if (silentSeq !== lg.seq) return;
+          lg.silentLoading = false;
+          var body = res.body || {};
+          var list = Array.isArray(body.logs) ? body.logs : [];
+          var meta = parseServerMeta(body, list, silentSize);
           lg.lastFetchAt = Date.now();
           lg.lastHeadAt = Date.now();
-          if (gapRes.gapIncomplete) {
-            lg.gapIncomplete = true;
-            lg.gapCursor = gapRes.gapCursor || 0;
-          }
-          if (!allNew.length) {
-            lg.headLoading = false;
-            updateLogsSummary();
-            updateLogsNewBar();
-            return;
-          }
-          if (lg.items.length === 0) {
-            lg.items = firstPage.slice();
-            lg.hasMore = hasMore;
-            lg.historyHasMore = hasMore;
-            lg.nextBeforeId = nextCursor;
-            lg.historyCursor = nextCursor;
-            lg.headLoading = false;
-            renderLogs();
-            updateNavDots();
-            return;
-          }
-          var hasExpanded = Object.keys(lg.expanded).length > 0;
-          var scrolledAway = (typeof window !== 'undefined' && (window.scrollY || window.pageYOffset || 0) > 160);
-          if (hasExpanded || scrolledAway) {
-            lg.pending = allNew.concat(lg.pending);
-            lg.headLoading = false;
-            updateLogsNewBar();
-            updateLogsSummary();
-            return;
-          }
-          insertLogsAtTop(allNew);
-          lg.headLoading = false;
-          updateLogsNewBar();
-          updateLogsSummary();
-          updateNavDots();
+          applySilentLogsUpdate(list, meta);
+        }, function () {
+          if (silentSeq !== lg.seq) return;
+          lg.silentLoading = false;
+          lg.lastHeadAt = Date.now();
         });
-      }, function (err) {
+      return;
+    }
+    lg.loading = true;
+    lg.error = '';
+    lg.pending = null;
+    lg.pendingMeta = null;
+    lg.pendingNewCount = 0;
+    updateLogsNewBar();
+    if (o.clear) {
+      lg.items = [];
+      lg.meta = makeListMeta(size);
+    }
+    updateLogsSummary();
+    renderLogs();
+    var seq = ++lg.seq;
+    api('/api/v1/logs?' + buildLogParams(page, size).toString())
+      .then(function (res) {
         if (seq !== lg.seq) return;
-        lg.lastHeadAt = Date.now();
-        if (o.manual) {
-          toast('刷新日志失败：' + (err.message || '请求失败'), 'error');
-        }
-      })
-      .then(function () {
-        if (seq !== lg.seq) return;
-        lg.headLoading = false;
-        updateLogsSummary();
-        if (o.manual) updateLogsMoreBtn();
-      });
-  }
-
-  function fillNewHeadGap(seq, cursor, existingIds, pendingIds, collected) {
-    var lg = state.logs;
-    var pages = 0;
-    var lastCursor = cursor;
-    var extra = [];
-    function step() {
-      if (seq !== lg.seq) return Promise.resolve({ extra: extra, gapIncomplete: false, gapCursor: 0 });
-      if (!lastCursor || pages >= 5) {
-        return Promise.resolve({ extra: extra, gapIncomplete: !!lastCursor, gapCursor: lastCursor });
-      }
-      pages++;
-      return api('/api/v1/logs?' + buildLogParams(lastCursor).toString()).then(function (res) {
-        if (seq !== lg.seq) return { extra: extra, gapIncomplete: false, gapCursor: 0 };
         var body = res.body || {};
         var list = Array.isArray(body.logs) ? body.logs : [];
-        var overlap = false;
-        for (var i = 0; i < list.length; i++) {
-          var item = list[i];
-          if (!item || item.id === undefined || item.id === null) continue;
-          var idKey = String(item.id);
-          if (existingIds[idKey]) { overlap = true; continue; }
-          if (pendingIds[idKey]) continue;
-          pendingIds[idKey] = true;
-          extra.push(item);
-        }
-        if (overlap || !body.has_more || !body.next_before_id) {
-          return { extra: extra, gapIncomplete: false, gapCursor: 0 };
-        }
-        lastCursor = body.next_before_id;
-        return step();
-      }, function () {
-        return { extra: extra, gapIncomplete: true, gapCursor: lastCursor };
+        var meta = parseServerMeta(body, list, size);
+        var anchor = captureListAnchor(dom.logList, '.log-item');
+        var focusInfo = captureLogFocus();
+        lg.loading = false;
+        lg.loadedOnce = true;
+        lg.error = '';
+        lg.lastFetchAt = Date.now();
+        lg.lastHeadAt = Date.now();
+        pg.page = meta.page;
+        lg.items = list;
+        lg.meta = meta;
+        renderLogs();
+        restoreLogFocus(focusInfo);
+        restoreListAnchor(dom.logList, '.log-item', anchor);
+        updateNavDots();
+      }, function (err) {
+        if (seq !== lg.seq) return;
+        lg.loading = false;
+        lg.error = (err && err.message) || '加载日志失败';
+        lg.lastFetchAt = Date.now();
+        if (!o.clear && lg.meta.loaded) pg.page = lg.meta.page;
+        renderLogs();
+        if (o.manual) toast('刷新日志失败：' + (err.message || '请求失败'), 'error');
       });
-    }
-    return step();
   }
 
-  function insertLogsAtTop(newLogs, opts) {
+  function applySilentLogsUpdate(list, meta) {
     var lg = state.logs;
-    if (!newLogs || !newLogs.length) return;
-    var existingIds = {};
-    for (var i = 0; i < lg.items.length; i++) {
-      if (lg.items[i]) existingIds[String(lg.items[i].id)] = true;
+    var oldIds = lg.items.map(listIdKey).join(',');
+    var newIds = list.map(listIdKey).join(',');
+    if (oldIds === newIds) {
+      lg.meta = meta;
+      updateLogsCappedNote();
+      renderLogsPager();
+      updateLogsSummary();
+      return;
     }
-    var fresh = [];
-    for (var j = 0; j < newLogs.length; j++) {
-      var item = newLogs[j];
-      if (!item || item.id === undefined || item.id === null) continue;
-      var k = String(item.id);
-      if (existingIds[k]) continue;
-      existingIds[k] = true;
-      fresh.push(item);
+    var expandedCount = 0;
+    for (var ei = 0; ei < lg.items.length; ei++) {
+      var ekey = listIdKey(lg.items[ei]);
+      if (ekey && lg.expanded[ekey]) expandedCount++;
     }
-    if (!fresh.length) return;
-    fresh.sort(function (a, b) { return (b.id || 0) - (a.id || 0); });
-
-    var anchor = (opts && opts.anchor) ? opts.anchor : (dom.logList ? dom.logList.querySelector('.log-item') : null);
-    var beforeTop = (opts && typeof opts.beforeTop === 'number') ? opts.beforeTop : (anchor ? anchor.getBoundingClientRect().top : 0);
-
-    lg.items = fresh.concat(lg.items);
-    if (dom.logList) {
-      for (var n = fresh.length - 1; n >= 0; n--) {
-        var node = buildLogItem(fresh[n]);
-        dom.logList.insertBefore(node, dom.logList.firstChild);
-      }
+    var y = (typeof window !== 'undefined') ? (window.scrollY || window.pageYOffset || 0) : 0;
+    var focusInList = !!(document.activeElement && dom.logList && dom.logList.contains(document.activeElement));
+    var reading = expandedCount > 0 || y > 160 || focusInList;
+    if (reading && lg.items.length) {
+      var oldSet = {};
+      lg.items.forEach(function (it) {
+        var key = listIdKey(it);
+        if (key) oldSet[key] = true;
+      });
+      var newCount = 0;
+      list.forEach(function (it) {
+        var key = listIdKey(it);
+        if (key && !oldSet[key]) newCount++;
+      });
+      if (newCount <= 0) newCount = 1;
+      lg.pending = list;
+      lg.pendingMeta = meta;
+      lg.pendingNewCount = newCount;
+      updateLogsNewBar();
+      updateLogsSummary();
+      return;
     }
-    if (anchor && anchor.isConnected) {
-      var delta = anchor.getBoundingClientRect().top - beforeTop;
-      if (Math.abs(delta) > 1) {
-        try { window.scrollBy(0, delta); } catch (e) { /* ignore */ }
-      }
-    }
+    var anchor = captureListAnchor(dom.logList, '.log-item');
+    var focusInfo = captureLogFocus();
+    lg.items = list;
+    lg.meta = meta;
+    lg.pending = null;
+    lg.pendingMeta = null;
+    lg.pendingNewCount = 0;
+    state.pagers.logs.page = meta.page;
+    updateLogsNewBar();
+    renderLogs();
+    restoreLogFocus(focusInfo);
+    restoreListAnchor(dom.logList, '.log-item', anchor);
+    updateNavDots();
   }
 
   function flushPendingLogs() {
     var lg = state.logs;
-    if (!lg.pending.length) {
-      if (lg.gapIncomplete && lg.gapCursor) loadGapLogs();
+    if (!lg.pending) {
+      updateLogsNewBar();
       return;
     }
-    var pending = lg.pending;
-    var anchor = dom.logList ? dom.logList.querySelector('.log-item') : null;
-    var beforeTop = anchor ? anchor.getBoundingClientRect().top : 0;
-    lg.pending = [];
+    var anchor = captureListAnchor(dom.logList, '.log-item');
+    var focusInfo = captureLogFocus();
+    lg.items = lg.pending;
+    lg.meta = lg.pendingMeta || lg.meta;
+    state.pagers.logs.page = lg.meta.page || 1;
+    lg.pending = null;
+    lg.pendingMeta = null;
+    lg.pendingNewCount = 0;
     updateLogsNewBar();
-    insertLogsAtTop(pending, { anchor: anchor, beforeTop: beforeTop });
-    updateLogsSummary();
+    renderLogs();
+    restoreLogFocus(focusInfo);
+    restoreListAnchor(dom.logList, '.log-item', anchor);
     updateNavDots();
-    if (lg.gapIncomplete && lg.gapCursor) loadGapLogs();
-  }
-
-  function loadGapLogs() {
-    var lg = state.logs;
-    if (!lg.gapCursor || lg.moreLoading) return;
-    var seq = lg.seq;
-    var cursor = lg.gapCursor;
-    lg.moreLoading = true;
-    updateLogsMoreBtn();
-    api('/api/v1/logs?' + buildLogParams(cursor).toString()).then(function (res) {
-      if (seq !== lg.seq) return;
-      var body = res.body || {};
-      var list = Array.isArray(body.logs) ? body.logs : [];
-      lg.moreLoading = false;
-      if (list.length) {
-        /* Insert older-than-head gap logs at end of list to keep chronological order simple */
-        var existing = {};
-        for (var i = 0; i < lg.items.length; i++) existing[String(lg.items[i].id)] = true;
-        var add = [];
-        for (var j = 0; j < list.length; j++) {
-          if (list[j] && !existing[String(list[j].id)]) add.push(list[j]);
-        }
-        lg.items = lg.items.concat(add);
-        if (dom.logList) {
-          add.forEach(function (l) { dom.logList.appendChild(buildLogItem(l)); });
-        }
-      }
-      if (body.has_more && body.next_before_id) {
-        lg.gapCursor = body.next_before_id;
-      } else {
-        lg.gapIncomplete = false;
-        lg.gapCursor = 0;
-      }
-      updateLogsNewBar();
-      updateLogsMoreBtn();
-      updateLogsSummary();
-    }, function () {
-      if (seq !== lg.seq) return;
-      lg.moreLoading = false;
-      updateLogsMoreBtn();
-    });
-  }
-
-  function loadMoreLogs() {
-    var lg = state.logs;
-    if (lg.moreLoading || lg.loading || !lg.historyHasMore || !lg.historyCursor) return;
-    var seq = lg.seq;
-    var cursor = lg.historyCursor;
-    lg.moreLoading = true;
-    updateLogsMoreBtn();
-    api('/api/v1/logs?' + buildLogParams(cursor).toString())
-      .then(function (res) {
-        if (seq !== lg.seq) return;
-        var body = res.body || {};
-        var list = Array.isArray(body.logs) ? body.logs : [];
-        var existing = {};
-        for (var i = 0; i < lg.items.length; i++) {
-          if (lg.items[i]) existing[String(lg.items[i].id)] = true;
-        }
-        var fresh = [];
-        for (var j = 0; j < list.length; j++) {
-          var item = list[j];
-          if (!item || item.id === undefined || item.id === null) continue;
-          if (existing[String(item.id)]) continue;
-          existing[String(item.id)] = true;
-          fresh.push(item);
-        }
-        lg.items = lg.items.concat(fresh);
-        lg.historyCursor = body.next_before_id || 0;
-        lg.historyHasMore = !!body.has_more && !!body.next_before_id;
-        lg.hasMore = lg.historyHasMore;
-        lg.nextBeforeId = lg.historyCursor;
-        lg.error = '';
-        lg.lastFetchAt = Date.now();
-        if (dom.logList) {
-          fresh.forEach(function (l) { dom.logList.appendChild(buildLogItem(l)); });
-        }
-      }, function (err) {
-        if (seq !== lg.seq) return;
-        toast('加载更多日志失败：' + (err.message || '请求失败'), 'error');
-      })
-      .then(function () {
-        if (seq !== lg.seq) return;
-        lg.moreLoading = false;
-        updateLogsMoreBtn();
-        updateLogsSummary();
-      });
   }
 
   function updateLogsSummary() {
@@ -6370,6 +8102,7 @@
       else if (lv === 'WARN') warns++;
     }
     var bits = ['已加载 ' + lg.items.length + ' 条'];
+    if (lg.meta && lg.meta.loaded && lg.meta.total > lg.items.length) bits.push('共 ' + lg.meta.total + ' 条');
     if (errs > 0) bits.push('错误 ' + errs);
     if (warns > 0) bits.push('警告 ' + warns);
     if (lg.loading || lg.headLoading) bits.push('同步中…');
@@ -6381,39 +8114,17 @@
     dom.logsSummary.textContent = bits.join(' · ');
   }
 
-  function updateLogsMoreBtn() {
-    if (!dom.btnLogsMore) return;
-    var lg = state.logs;
-    dom.btnLogsMore.hidden = !(lg.historyHasMore && lg.items.length > 0);
-    dom.btnLogsMore.disabled = !!(lg.moreLoading || lg.loading);
-    dom.btnLogsMore.textContent = lg.moreLoading ? '加载中…' : '加载更多';
-  }
-
   function updateLogsNewBar() {
     if (!dom.logsNewBar || !dom.btnLogsNew) return;
     var lg = state.logs;
-    var n = lg.pending.length;
-    if (n <= 0 && !lg.gapIncomplete) {
+    var n = lg.pending ? (lg.pendingNewCount || lg.pending.length || 1) : 0;
+    if (n <= 0) {
       dom.logsNewBar.hidden = true;
       return;
     }
     dom.logsNewBar.hidden = false;
-    dom.btnLogsNew.hidden = n <= 0;
+    dom.btnLogsNew.hidden = false;
     dom.btnLogsNew.textContent = '有 ' + n + ' 条新日志';
-    var gapBtn = $id('btn-logs-gap');
-    if (lg.gapIncomplete) {
-      if (!gapBtn) {
-        gapBtn = el('button', {
-          type: 'button', id: 'btn-logs-gap', 'class': 'logs-new-btn',
-          text: '继续加载缺口',
-          onclick: loadGapLogs
-        });
-        dom.logsNewBar.appendChild(gapBtn);
-      }
-      gapBtn.hidden = false;
-    } else if (gapBtn) {
-      gapBtn.hidden = true;
-    }
   }
 
   /* ---- Log row & 4-section forensic card ---- */
@@ -6599,7 +8310,7 @@
             title: '按' + label + '筛选系统日志',
             onclick: function () {
               applyCorrelation(key, String(value));
-              if (state.view === 'logs') loadLogsInitial();
+              if (state.view === 'logs') loadLogsReset();
               else navigate('logs', { logsReload: true });
             }
           }));
@@ -6965,7 +8676,8 @@
     var lg = state.logs;
     dom.logList.replaceChildren();
     updateLogsSummary();
-    updateLogsMoreBtn();
+    updateLogsCappedNote();
+    renderLogsPager();
     updateLogsNewBar();
     renderCorrBar();
 
@@ -6984,7 +8696,7 @@
       dom.logList.appendChild(el('div', { 'class': 'logs-empty' },
         el('div', { 'class': 'detail-error' },
           '加载日志失败：' + lg.error + ' ',
-          el('button', { type: 'button', 'class': 'btn btn-secondary btn-sm', text: '重试', onclick: function () { loadLogsInitial(); } })
+          el('button', { type: 'button', 'class': 'btn btn-secondary btn-sm', text: '重试', onclick: function () { loadLogs({ clear: true }); } })
         )
       ));
       return;
@@ -7020,7 +8732,7 @@
           if (state.logs.level === lv.value) return;
           state.logs.level = lv.value;
           renderLogLevelPills();
-          if (state.view === 'logs') loadLogsInitial();
+          if (state.view === 'logs') loadLogsReset();
         }
       }));
     });
@@ -7031,10 +8743,12 @@
     if (state.view !== 'logs') return;
     if (!lg.autoRefresh) return;
     if (document.visibilityState !== 'visible') return;
-    if (lg.loading || lg.headLoading) return;
+    if (state.pagers.logs.page !== 1) return;
+    if (lg.loading || lg.silentLoading) return;
     if (!lg.loadedOnce) return;
+    if (lg.pending) return;
     if (Date.now() - lg.lastHeadAt < LOG_AUTOREFRESH_MS) return;
-    refreshLogsHead({ silent: true });
+    loadLogs({ silent: true });
   }
 
   /* ------------------------------------------------------------------------
@@ -7047,8 +8761,8 @@
     var view = parts[0] || 'products';
     if (VIEWS.indexOf(view) === -1) view = 'products';
     var settingsTab = null;
-    if (view === 'settings' && parts[1] && SETTINGS_TABS.indexOf(parts[1]) !== -1) {
-      settingsTab = parts[1];
+    if (view === 'settings' && parts[1]) {
+      settingsTab = SETTINGS_TABS.indexOf(parts[1]) !== -1 ? parts[1] : 'general';
     }
     return { view: view, settingsTab: settingsTab };
   }
@@ -7068,7 +8782,7 @@
   }
 
   function setSettingsTab(tab, opts) {
-    if (SETTINGS_TABS.indexOf(tab) === -1) tab = 'collect';
+    if (SETTINGS_TABS.indexOf(tab) === -1) tab = 'general';
     state.settingsTab = tab;
     $all('.settings-nav-btn').forEach(function (btn) {
       var active = btn.getAttribute('data-settings-tab') === tab;
@@ -7079,7 +8793,18 @@
       panel.hidden = panel.getAttribute('data-settings-panel') !== tab;
     });
     if (state.view === 'settings') updateHash('settings');
-    if (tab === 'collect') {
+    if (opts && opts.deferLoad) return;
+    if (tab === 'general') {
+      if (!state.general.loadRequested) loadGeneralSettings();
+      if (!state.general.dirty) {
+        fillGeneralForm(state.general.settings);
+      } else {
+        updateGeneralCounters();
+        updateGeneralPreview();
+        updateGeneralStatus();
+      }
+      renderGeneralLoadError();
+    } else if (tab === 'collect') {
       if (!state.sourceFormDirty) renderSourceSettings();
     } else if (tab === 'proxy') {
       loadProxies(false);
@@ -7116,18 +8841,24 @@
 
     updateHash(view);
 
+    if (o.deferLoad) {
+      if (view === 'history') setHistorySubtab(state.historySubtab, { skipLoad: true });
+      else if (view === 'settings') setSettingsTab(state.settingsTab, { deferLoad: true });
+      return;
+    }
+
     if (view === 'history') {
       setHistorySubtab(state.historySubtab);
     } else if (view === 'logs') {
       if (o.logsReload || !state.logs.loadedOnce) {
-        loadLogsInitial();
-      } else if (state.logs.autoRefresh && Date.now() - state.logs.lastHeadAt >= LOG_AUTOREFRESH_MS) {
-        refreshLogsHead({ silent: true });
+        state.pagers.logs.page = 1;
+        loadLogs({ clear: true });
+      } else if (state.pagers.logs.page === 1 && state.logs.autoRefresh && Date.now() - state.logs.lastHeadAt >= LOG_AUTOREFRESH_MS) {
+        loadLogs({ silent: true });
       }
       renderLogs();
     } else if (view === 'settings') {
       setSettingsTab(state.settingsTab, { scroll: !!o.focusSmtp });
-      if (state.settingsTab === 'smtp') loadSmtpSettings(false);
     }
   }
 
@@ -7236,18 +8967,141 @@
       });
     });
     dom.btnHistoryReload.addEventListener('click', function () {
-      if (state.historySubtab === 'events') loadEvents(true);
-      else loadNotifications();
+      if (state.historySubtab === 'events') loadEvents({ manual: true });
+      else loadNotifications({ manual: true });
     });
     dom.eventKind.addEventListener('change', function () {
       state.events.kind = dom.eventKind.value;
-      loadEvents(true);
+      resetEventsAndLoad();
     });
-    dom.btnEventsMore.addEventListener('click', function () { loadEvents(false); });
+    if (dom.eventLocation) {
+      dom.eventLocation.addEventListener('change', function () {
+        state.events.location = dom.eventLocation.value;
+        resetEventsAndLoad();
+      });
+    }
+    if (dom.eventQ) {
+      dom.eventQ.addEventListener('compositionstart', function () { eventComposing = true; });
+      dom.eventQ.addEventListener('compositionend', function () {
+        eventComposing = false;
+        scheduleEventSearch();
+      });
+      dom.eventQ.addEventListener('input', function () {
+        if (dom.btnClearEventQ) dom.btnClearEventQ.hidden = !dom.eventQ.value;
+        if (state.events.locked) {
+          state.events.locked = null;
+          updateEventLockedBadge();
+        }
+        if (eventComposing) return;
+        scheduleEventSearch();
+      });
+      dom.eventQ.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          cancelEventSearchTimer();
+          eventComposing = false;
+          applyEventSearch();
+        }
+      });
+      dom.eventQ.addEventListener('search', function () {
+        if (dom.eventQ.value === '' && (state.events.q !== '' || state.events.locked)) {
+          cancelEventSearchTimer();
+          applyEventSearch();
+        }
+      });
+    }
+    if (dom.btnClearEventQ) {
+      dom.btnClearEventQ.addEventListener('click', function () {
+        cancelEventSearchTimer();
+        state.events.locked = null;
+        state.events.q = '';
+        if (dom.eventQ) dom.eventQ.value = '';
+        dom.btnClearEventQ.hidden = true;
+        updateEventLockedBadge();
+        resetEventsAndLoad();
+        if (dom.eventQ) dom.eventQ.focus();
+      });
+    }
+    if (dom.btnEventsClear) dom.btnEventsClear.addEventListener('click', clearEventFilters);
+    if (dom.btnUnlockEventProduct) dom.btnUnlockEventProduct.addEventListener('click', handleUnlockEventBadge);
+    if (dom.btnEventsNew) dom.btnEventsNew.addEventListener('click', applyEventsPending);
+    if (dom.btnNotifNew) dom.btnNotifNew.addEventListener('click', applyNotificationsPending);
     dom.notifStatus.addEventListener('change', function () {
       state.notifications.status = dom.notifStatus.value;
-      loadNotifications();
+      state.pagers.notifications.page = 1;
+      loadNotifications({ clear: true });
     });
+
+    /* Product view toggle */
+    if (dom.productViewToggle) {
+      $all('button[data-product-view]', dom.productViewToggle).forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          setProductView(btn.getAttribute('data-product-view'));
+        });
+      });
+    }
+
+    /* General settings form */
+    if (dom.generalForm) {
+      dom.generalForm.addEventListener('submit', submitGeneralForm);
+      if (dom.generalSiteName) {
+        dom.generalSiteName.addEventListener('input', function () {
+          updateGeneralCounters();
+          updateGeneralPreview();
+          clearFieldError(dom.generalSiteNameError);
+          dom.generalSiteName.classList.remove('is-invalid');
+          markGeneralDirty();
+        });
+      }
+      if (dom.generalSiteTag) {
+        dom.generalSiteTag.addEventListener('input', function () {
+          updateGeneralCounters();
+          updateGeneralPreview();
+          clearFieldError(dom.generalSiteTagError);
+          dom.generalSiteTag.classList.remove('is-invalid');
+          markGeneralDirty();
+        });
+      }
+      if (dom.generalRepoUrl) {
+        dom.generalRepoUrl.addEventListener('input', function () {
+          clearFieldError(dom.generalRepoUrlError);
+          dom.generalRepoUrl.classList.remove('is-invalid');
+          markGeneralDirty();
+        });
+      }
+      if (dom.generalDefaultPageSize) {
+        dom.generalDefaultPageSize.addEventListener('change', markGeneralDirty);
+      }
+      if (dom.generalDefaultProductView) {
+        dom.generalDefaultProductView.addEventListener('change', markGeneralDirty);
+      }
+      if (dom.generalIconModePreset) {
+        dom.generalIconModePreset.addEventListener('click', function () { setGeneralIconMode('preset'); });
+      }
+      if (dom.generalIconModeUpload) {
+        dom.generalIconModeUpload.addEventListener('click', function () { setGeneralIconMode('upload'); });
+      }
+      if (dom.generalIconChoose) {
+        dom.generalIconChoose.addEventListener('click', function () {
+          if (dom.generalIconFile) dom.generalIconFile.click();
+        });
+      }
+      if (dom.generalIconReplace) {
+        dom.generalIconReplace.addEventListener('click', function () {
+          if (dom.generalIconFile) dom.generalIconFile.click();
+        });
+      }
+      if (dom.generalIconRemove) {
+        dom.generalIconRemove.addEventListener('click', removeGeneralUpload);
+      }
+      if (dom.generalIconFile) {
+        dom.generalIconFile.addEventListener('change', function () {
+          var files = dom.generalIconFile.files;
+          if (files && files.length) handleGeneralIconFile(files[0]);
+          try { dom.generalIconFile.value = ''; } catch (e) { /* ignore */ }
+        });
+      }
+    }
 
     $all('.settings-nav-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -7272,7 +9126,7 @@
         if (state.logs.corr && val !== state.logs.corr.value) clearCorrelationState(false);
         state.logs.q = val;
         renderCorrBar();
-        if (state.view === 'logs') loadLogsInitial();
+        if (state.view === 'logs') loadLogsReset();
       }
     }
     function scheduleLogSearch() {
@@ -7320,12 +9174,12 @@
       if (state.logs.corr) clearCorrelationState(false);
       state.logs.q = '';
       renderCorrBar();
-      if (state.view === 'logs') loadLogsInitial();
+      if (state.view === 'logs') loadLogsReset();
       dom.logQ.focus();
     });
     dom.logModule.addEventListener('change', function () {
       state.logs.module = dom.logModule.value;
-      if (state.view === 'logs') loadLogsInitial();
+      if (state.view === 'logs') loadLogsReset();
     });
     dom.logsAutoRefresh.checked = !!state.logs.autoRefresh;
     updateLogsAutoDot();
@@ -7333,17 +9187,23 @@
       state.logs.autoRefresh = !!dom.logsAutoRefresh.checked;
       updateLogsAutoDot();
       updateLogsSummary();
-      if (state.logs.autoRefresh && state.view === 'logs') {
-        refreshLogsHead({ silent: true });
+      if (state.logs.autoRefresh && state.view === 'logs' && state.pagers.logs.page === 1) {
+        if (!state.logs.loadedOnce) {
+          loadLogsReset();
+        } else {
+          state.logs.lastHeadAt = 0;
+          loadLogs({ silent: true });
+        }
       }
     });
     dom.btnLogsRefresh.addEventListener('click', function () {
       if (state.view !== 'logs') return;
-      if (!state.logs.loadedOnce) loadLogsInitial();
-      else refreshLogsHead({ manual: true });
-    });
-    dom.btnLogsMore.addEventListener('click', function () {
-      if (state.view === 'logs') loadMoreLogs();
+      if (!state.logs.loadedOnce) {
+        state.pagers.logs.page = 1;
+        loadLogs({ clear: true });
+      } else {
+        loadLogs({ manual: true });
+      }
     });
     if (dom.btnLogsNew) {
       dom.btnLogsNew.addEventListener('click', flushPendingLogs);
@@ -7399,12 +9259,18 @@
   function init() {
     cacheDom();
     mountIcons();
+    buildGeneralPresets();
     buildStaticControls();
     readFiltersFromUrl();
     syncFilterSelectValues();
     renderStatusPills();
+    applyGeneralSettings(state.general.settings, { initial: true });
+    fillGeneralForm(state.general.settings);
+    syncEventFilterControls();
+    updateGeneralStatus();
+
     var parsed = parseHash();
-    setView(parsed.view, { tab: parsed.settingsTab || undefined });
+    setView(parsed.view, { tab: parsed.settingsTab || undefined, deferLoad: true });
     renderHeader();
     renderBanners();
     renderKpis();
@@ -7413,9 +9279,6 @@
     updateSyncNote();
     updateCountdown();
     updateLogsAutoDot();
-    fetchProducts();
-    startPolling();
-    setInterval(tick, 1000);
 
     window.addEventListener('hashchange', function () {
       var next = parseHash();
@@ -7453,6 +9316,16 @@
       } else {
         stopPolling();
       }
+    });
+
+    /* General settings must resolve before the first paginated list requests. */
+    loadGeneralSettings().then(function () {
+      state.appStarted = true;
+      var current = parseHash();
+      setView(current.view, { tab: current.settingsTab || undefined });
+      fetchProducts();
+      startPolling();
+      setInterval(tick, 1000);
     });
   }
 

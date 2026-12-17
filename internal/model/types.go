@@ -1,6 +1,79 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+const (
+	DefaultSiteName = "GreenCloud"
+	DefaultSiteTag  = "监控"
+	DefaultRepoURL  = "https://github.com/FelixWorkHub/greencloud-monitor"
+	DefaultPageSize = 20
+	IconModePreset  = "preset"
+	IconModeUpload  = "upload"
+	IconShieldPulse = "shield_pulse"
+	IconServerRack  = "server_rack"
+	IconRadar       = "radar"
+	IconTerminal    = "terminal"
+	IconCloudBolt   = "cloud_bolt"
+	IconGlobeRing   = "globe_ring"
+	ProductViewList = "list"
+	ProductViewCard = "card"
+)
+
+type GeneralSettings struct {
+	SiteName           string `json:"site_name"`
+	SiteTag            string `json:"site_tag"`
+	IconMode           string `json:"icon_mode"`
+	IconPreset         string `json:"icon_preset"`
+	IconDataURL        string `json:"icon_data_url"`
+	RepoURL            string `json:"repo_url"`
+	DefaultPageSize    int    `json:"default_page_size"`
+	DefaultProductView string `json:"default_product_view"`
+}
+
+func DefaultGeneralSettings() GeneralSettings {
+	return GeneralSettings{
+		SiteName: DefaultSiteName, SiteTag: DefaultSiteTag, RepoURL: DefaultRepoURL,
+		IconMode: IconModePreset, IconPreset: IconShieldPulse,
+		DefaultPageSize: DefaultPageSize, DefaultProductView: ProductViewList,
+	}
+}
+
+// UnmarshalJSON requires a complete replacement both on the wire and in storage.
+// Explicit zero and empty strings are distinct from missing or null fields.
+func (g *GeneralSettings) UnmarshalJSON(raw []byte) error {
+	var fields map[string]*json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	var v GeneralSettings
+	required := map[string]any{
+		"site_name": &v.SiteName, "site_tag": &v.SiteTag,
+		"icon_mode": &v.IconMode, "icon_preset": &v.IconPreset, "icon_data_url": &v.IconDataURL,
+		"repo_url": &v.RepoURL, "default_page_size": &v.DefaultPageSize, "default_product_view": &v.DefaultProductView,
+	}
+	if len(fields) != len(required) {
+		return errors.New("expected complete general settings")
+	}
+	for key, dst := range required {
+		if fields[key] == nil || json.Unmarshal(*fields[key], dst) != nil {
+			return errors.New("invalid general settings field")
+		}
+	}
+	*g = v
+	return nil
+}
+
+func ValidPageSize(size int) bool {
+	switch size {
+	case 0, 20, 30, 50, 100, 300:
+		return true
+	}
+	return false
+}
 
 // Stock states defined by PRD section 2.4.
 const (
@@ -214,15 +287,17 @@ type RuleState struct {
 
 // StockEvent mirrors the stock_events table.
 type StockEvent struct {
-	ID          int64  `json:"id"`
-	ProductID   int64  `json:"product_id"`
-	ExternalID  string `json:"external_id,omitempty"`
-	ProductName string `json:"product_name,omitempty"`
-	Revision    int64  `json:"revision"`
-	Kind        string `json:"kind"`
-	BeforeJSON  string `json:"before_json,omitempty"`
-	AfterJSON   string `json:"after_json"`
-	ObservedAt  int64  `json:"observed_at"`
+	ID              int64  `json:"id"`
+	ProductID       int64  `json:"product_id"`
+	ExternalID      string `json:"external_id,omitempty"`
+	ProductName     string `json:"product_name,omitempty"`
+	LocationDisplay string `json:"location_display"`
+	LocationKey     string `json:"location_key"`
+	Revision        int64  `json:"revision"`
+	Kind            string `json:"kind"`
+	BeforeJSON      string `json:"before_json,omitempty"`
+	AfterJSON       string `json:"after_json"`
+	ObservedAt      int64  `json:"observed_at"`
 }
 
 // NotificationLog mirrors the notification_logs table (also the transactional outbox).

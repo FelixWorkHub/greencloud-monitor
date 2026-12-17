@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -128,18 +129,21 @@ type productsResponse struct {
 }
 
 type eventDTO struct {
-	ID          int64           `json:"id"`
-	ProductID   int64           `json:"product_id"`
-	ExternalID  string          `json:"external_id"`
-	ProductName string          `json:"product_name"`
-	Revision    int64           `json:"revision"`
-	Kind        string          `json:"kind"`
-	Before      json.RawMessage `json:"before"`
-	After       json.RawMessage `json:"after"`
-	ObservedAt  string          `json:"observed_at"`
+	ID              int64           `json:"id"`
+	ProductID       int64           `json:"product_id"`
+	ExternalID      string          `json:"external_id"`
+	ProductName     string          `json:"product_name"`
+	LocationDisplay string          `json:"location_display"`
+	LocationKey     string          `json:"location_key"`
+	Revision        int64           `json:"revision"`
+	Kind            string          `json:"kind"`
+	Before          json.RawMessage `json:"before"`
+	After           json.RawMessage `json:"after"`
+	ObservedAt      string          `json:"observed_at"`
 }
 
 type eventsResponse struct {
+	*store.PageInfo
 	Events     []eventDTO `json:"events"`
 	NextCursor string     `json:"next_cursor"`
 }
@@ -170,6 +174,7 @@ type notificationDTO struct {
 }
 
 type notificationsResponse struct {
+	*store.PageInfo
 	Notifications []notificationDTO `json:"notifications"`
 }
 
@@ -692,16 +697,60 @@ func rawJSONOrNull(raw string) json.RawMessage {
 
 func toEventDTO(e model.StockEvent) eventDTO {
 	return eventDTO{
-		ID:          e.ID,
-		ProductID:   e.ProductID,
-		ExternalID:  e.ExternalID,
-		ProductName: e.ProductName,
-		Revision:    e.Revision,
-		Kind:        e.Kind,
-		Before:      rawJSONOrNull(e.BeforeJSON),
-		After:       rawJSONOrNull(e.AfterJSON),
-		ObservedAt:  model.FormatRFC3339Ms(e.ObservedAt),
+		ID:              e.ID,
+		ProductID:       e.ProductID,
+		ExternalID:      e.ExternalID,
+		ProductName:     e.ProductName,
+		LocationDisplay: e.LocationDisplay,
+		LocationKey:     e.LocationKey,
+		Revision:        e.Revision,
+		Kind:            e.Kind,
+		Before:          rawJSONOrNull(e.BeforeJSON),
+		After:           rawJSONOrNull(e.AfterJSON),
+		ObservedAt:      model.FormatRFC3339Ms(e.ObservedAt),
 	}
+}
+
+// A nil request selects the v1.2 cursor/limit contract.
+func parsePage(w http.ResponseWriter, q url.Values) (*store.PageRequest, bool) {
+	if !q.Has("page") && !q.Has("page_size") {
+		return nil, true
+	}
+	req := &store.PageRequest{Page: 1, PageSize: model.DefaultPageSize}
+	if q.Has("page") {
+		n, err := strconv.ParseUint(q.Get("page"), 10, strconv.IntSize-1)
+		if err != nil || n == 0 {
+			writeError(w, http.StatusBadRequest, "invalid page")
+			return nil, false
+		}
+		req.Page = int(n)
+	}
+	if q.Has("page_size") {
+		raw := q.Get("page_size")
+		if raw == "all" {
+			raw = "0"
+		}
+		size, err := strconv.Atoi(raw)
+		if err != nil || strconv.Itoa(size) != raw || !model.ValidPageSize(size) {
+			writeError(w, http.StatusBadRequest, "invalid page_size")
+			return nil, false
+		}
+		req.PageSize = size
+	}
+	return req, true
+}
+
+func legacyListLimit(w http.ResponseWriter, q url.Values) (int, bool) {
+	raw := q.Get("limit")
+	if raw == "" {
+		return 50, true
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil || limit < 1 {
+		writeError(w, http.StatusBadRequest, "invalid limit")
+		return 0, false
+	}
+	return min(limit, 200), true
 }
 
 func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
@@ -717,44 +766,48 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		productID = v
 	}
-	kind := q.Get("kind")
-	var cursor int64
-	if raw := q.Get("cursor"); raw != "" {
-		v, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || v < 0 {
-			writeError(w, http.StatusBadRequest, "invalid cursor")
+	f := store.EventFilter{ProductID: productID, Kind: q.Get("kind"), Location: q.Get("location"), Query: strings.TrimSpace(q.Get("q"))}
+	if utf8.RuneCountInString(f.Query) > 100 {
+		writeError(w, http.StatusBadRequest, "q too long")
+		return
+	}
+	page, ok := parsePage(w, q)
+	if !ok {
+		return
+	}
+	var items []model.StockEvent
+	var resp eventsResponse
+	var err error
+	if page != nil {
+		items, resp.PageInfo, err = s.st.ListEventsPage(ctx, f, *page)
+	} else {
+		var cursor int64
+		if raw := q.Get("cursor"); raw != "" {
+			cursor, err = strconv.ParseInt(raw, 10, 64)
+			if err != nil || cursor < 0 {
+				writeError(w, http.StatusBadRequest, "invalid cursor")
+				return
+			}
+		}
+		limit, ok := legacyListLimit(w, q)
+		if !ok {
 			return
 		}
-		cursor = v
-	}
-	limit := 50
-	if raw := q.Get("limit"); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v < 1 {
-			writeError(w, http.StatusBadRequest, "invalid limit")
-			return
+		items, err = s.st.ListFilteredEvents(ctx, f, cursor, limit+1)
+		if len(items) > limit {
+			items = items[:limit]
+			resp.NextCursor = strconv.FormatInt(items[len(items)-1].ID, 10)
 		}
-		if v > 200 {
-			v = 200
-		}
-		limit = v
 	}
-
-	items, err := s.st.ListEvents(ctx, productID, kind, cursor, limit+1)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "cannot load events")
 		return
 	}
-	nextCursor := ""
-	if len(items) > limit {
-		items = items[:limit]
-		nextCursor = strconv.FormatInt(items[len(items)-1].ID, 10)
-	}
-	events := make([]eventDTO, 0, len(items))
+	resp.Events = make([]eventDTO, 0, len(items))
 	for _, e := range items {
-		events = append(events, toEventDTO(e))
+		resp.Events = append(resp.Events, toEventDTO(e))
 	}
-	writeJSON(w, http.StatusOK, eventsResponse{Events: events, NextCursor: nextCursor})
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleGetSMTP(w http.ResponseWriter, r *http.Request) {
@@ -841,19 +894,22 @@ func toNotificationDTO(n model.NotificationLog) notificationDTO {
 func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
-	limit := 50
-	if raw := q.Get("limit"); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v < 1 {
-			writeError(w, http.StatusBadRequest, "invalid limit")
+	page, ok := parsePage(w, q)
+	if !ok {
+		return
+	}
+	var items []model.NotificationLog
+	var info *store.PageInfo
+	var err error
+	if page != nil {
+		items, info, err = s.st.ListNotificationsPage(ctx, q.Get("category"), q.Get("status"), *page)
+	} else {
+		limit, ok := legacyListLimit(w, q)
+		if !ok {
 			return
 		}
-		if v > 200 {
-			v = 200
-		}
-		limit = v
+		items, err = s.st.ListNotifications(ctx, q.Get("category"), q.Get("status"), limit)
 	}
-	items, err := s.st.ListNotifications(ctx, q.Get("category"), q.Get("status"), limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "cannot load notifications")
 		return
@@ -862,7 +918,7 @@ func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request)
 	for _, n := range items {
 		out = append(out, toNotificationDTO(n))
 	}
-	writeJSON(w, http.StatusOK, notificationsResponse{Notifications: out})
+	writeJSON(w, http.StatusOK, notificationsResponse{PageInfo: info, Notifications: out})
 }
 
 func (s *Server) handleRetryNotification(w http.ResponseWriter, r *http.Request) {
@@ -1471,6 +1527,7 @@ type systemLogDTO struct {
 }
 
 type logsResponse struct {
+	*store.PageInfo
 	Logs         []systemLogDTO `json:"logs"`
 	HasMore      bool           `json:"has_more"`
 	NextBeforeID int64          `json:"next_before_id"`
@@ -1527,32 +1584,35 @@ func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "q too long")
 		return
 	}
-	var beforeID int64
-	if raw := q.Get("before_id"); raw != "" {
-		v, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || v <= 0 {
-			writeError(w, http.StatusBadRequest, "invalid before_id")
-			return
-		}
-		beforeID = v
+	page, ok := parsePage(w, q)
+	if !ok {
+		return
 	}
-	limit := 100
-	if raw := q.Get("limit"); raw != "" {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v < 1 || v > 200 {
-			writeError(w, http.StatusBadRequest, "invalid limit")
-			return
+	f := store.SystemLogFilter{Module: module, Level: level, Query: search}
+	var entries []model.SystemLog
+	var info *store.PageInfo
+	var hasMore bool
+	var err error
+	if page != nil {
+		entries, info, err = s.st.ListSystemLogsPage(ctx, f, *page)
+	} else {
+		if raw := q.Get("before_id"); raw != "" {
+			f.BeforeID, err = strconv.ParseInt(raw, 10, 64)
+			if err != nil || f.BeforeID <= 0 {
+				writeError(w, http.StatusBadRequest, "invalid before_id")
+				return
+			}
 		}
-		limit = v
+		f.Limit = 100
+		if raw := q.Get("limit"); raw != "" {
+			f.Limit, err = strconv.Atoi(raw)
+			if err != nil || f.Limit < 1 || f.Limit > 200 {
+				writeError(w, http.StatusBadRequest, "invalid limit")
+				return
+			}
+		}
+		entries, hasMore, err = s.st.ListSystemLogs(ctx, f)
 	}
-
-	entries, hasMore, err := s.st.ListSystemLogs(ctx, store.SystemLogFilter{
-		Module:   module,
-		Level:    level,
-		Query:    search,
-		BeforeID: beforeID,
-		Limit:    limit,
-	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "cannot load logs")
 		return
@@ -1565,5 +1625,5 @@ func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request) {
 	if hasMore && len(entries) > 0 {
 		nextBeforeID = entries[len(entries)-1].ID
 	}
-	writeJSON(w, http.StatusOK, logsResponse{Logs: out, HasMore: hasMore, NextBeforeID: nextBeforeID})
+	writeJSON(w, http.StatusOK, logsResponse{PageInfo: info, Logs: out, HasMore: hasMore, NextBeforeID: nextBeforeID})
 }

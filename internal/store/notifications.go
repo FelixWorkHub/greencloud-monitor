@@ -9,9 +9,11 @@ import (
 	"greencloud-monitor/internal/model"
 )
 
-const notificationSelect = `SELECT id,event_id,source_id,product_id,rule_id,episode_id,category,dedupe_key,subject,payload_json,
-    recipients_masked,message_id,status,attempts,uncertain_compensated,next_try_at,lease_until,last_error,created_at,accepted_at
-    FROM notification_logs`
+const notificationColumns = `SELECT id,event_id,source_id,product_id,rule_id,episode_id,category,dedupe_key,subject,payload_json,
+    recipients_masked,message_id,status,attempts,uncertain_compensated,next_try_at,lease_until,last_error,created_at,accepted_at`
+const notificationSelect = notificationColumns + ` FROM notification_logs`
+const notificationFrom = ` FROM notification_logs WHERE (?='' OR category=?) AND (?='' OR status=?)`
+const notificationOrder = ` ORDER BY created_at DESC,id DESC`
 
 func scanNotification(row scanner) (model.NotificationLog, error) {
 	var n model.NotificationLog
@@ -21,8 +23,13 @@ func scanNotification(row scanner) (model.NotificationLog, error) {
 }
 
 func (s *Store) ListNotifications(ctx context.Context, category, status string, limit int) ([]model.NotificationLog, error) {
-	return list(ctx, s.db, scanNotification, notificationSelect+` WHERE (?='' OR category=?) AND (?='' OR status=?)
-        ORDER BY created_at DESC,id DESC LIMIT ?`, category, category, status, status, pageSize(limit))
+	return list(ctx, s.db, scanNotification, notificationColumns+notificationFrom+notificationOrder+` LIMIT ?`,
+		category, category, status, status, pageSize(limit))
+}
+
+func (s *Store) ListNotificationsPage(ctx context.Context, category, status string, req PageRequest) ([]model.NotificationLog, *PageInfo, error) {
+	return listPage(ctx, s, req, scanNotification, notificationColumns, notificationFrom, notificationOrder,
+		[]any{category, category, status, status})
 }
 
 func (s *Store) GetNotification(ctx context.Context, id int64) (model.NotificationLog, error) {

@@ -130,6 +130,8 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/v1/events", s.handleListEvents)
 
+	s.mux.HandleFunc("GET /api/v1/settings/general", s.handleGetGeneral)
+	s.mux.HandleFunc("PUT /api/v1/settings/general", s.handlePutGeneral)
 	s.mux.HandleFunc("GET /api/v1/settings/smtp", s.handleGetSMTP)
 	s.mux.HandleFunc("PUT /api/v1/settings/smtp", s.handlePutSMTP)
 	s.mux.HandleFunc("POST /api/v1/settings/smtp/test", s.handleTestSMTP)
@@ -489,6 +491,9 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 		return err
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return err
+		}
 		return errors.New("request body must contain a single JSON object")
 	}
 	return nil

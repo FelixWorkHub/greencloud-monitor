@@ -67,6 +67,9 @@
             <span class="btn-label label-short" id="refresh-label-short" aria-hidden="true">检查</span>
             <span class="cooldown-ring" id="cooldown-ring" hidden aria-hidden="true"></span>
           </button>
+          <a id="repo-link" class="repo-link" target="_blank" rel="noopener noreferrer" title="开源仓库 ↗" aria-label="打开开源仓库" hidden>
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
+          </a>
         </div>
       </div>
     </header>
@@ -106,7 +109,13 @@
               <span id="active-filter-count" class="filter-count-badge" hidden></span>
               <button type="button" id="btn-clear-filters" class="link-btn" hidden>重置</button>
             </div>
-            <span id="sync-note" class="sync-note"></span>
+            <div class="filter-meta-right">
+              <span id="sync-note" class="sync-note"></span>
+              <div id="product-view-toggle" class="segmented view-toggle" role="group" aria-label="看板视图">
+                <button type="button" class="seg-btn" data-product-view="list" aria-pressed="true">☰ 列表</button>
+                <button type="button" class="seg-btn" data-product-view="card" aria-pressed="false">⊞ 卡片</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -122,6 +131,7 @@
           </div>
           <div id="product-list" class="product-list" role="table" aria-label="机型列表"></div>
           <div id="product-empty" class="empty-state" hidden></div>
+          <div id="pager-products" class="pager-host" hidden></div>
         </div>
         <p class="list-footnote">点击任意行可展开完整规格、退款条款、监控规则与最近库存变动；抓取失败时不会将机型误判为售罄。</p>
       </section>
@@ -135,8 +145,24 @@
               <button type="button" class="seg-btn subtab-btn" data-subtab="notifications" role="tab" aria-selected="false">发信记录</button>
             </div>
             <div class="history-head-right">
-              <label class="sr-only" for="event-kind">变动类型</label>
-              <select id="event-kind" class="select select-sm" aria-label="变动类型"></select>
+              <div id="history-events-filters" class="history-events-filters">
+                <label class="sr-only" for="event-location">机房筛选</label>
+                <select id="event-location" class="select select-sm" aria-label="机房筛选"></select>
+                <div class="search-wrap event-search-wrap">
+                  <span class="search-icon" data-icon="search" aria-hidden="true"></span>
+                  <label class="sr-only" for="event-q">搜索机型名称或 PID</label>
+                  <input id="event-q" type="search" class="input search-input" placeholder="搜索机型名称 / PID…" autocomplete="off" spellcheck="false" list="event-product-list">
+                  <datalist id="event-product-list"></datalist>
+                  <button type="button" id="btn-clear-event-q" class="search-clear" aria-label="清空变动搜索" hidden>×</button>
+                </div>
+                <span id="event-locked-badge" class="locked-badge" hidden>
+                  <span id="event-locked-text"></span>
+                  <button type="button" id="btn-unlock-event-product" class="locked-badge-x" aria-label="解除机型锁定">×</button>
+                </span>
+                <label class="sr-only" for="event-kind">变动类型</label>
+                <select id="event-kind" class="select select-sm" aria-label="变动类型"></select>
+                <button type="button" id="btn-events-clear" class="btn btn-ghost btn-sm">清除筛选</button>
+              </div>
               <label class="sr-only" for="notif-status">发送状态</label>
               <select id="notif-status" class="select select-sm" aria-label="发送状态" hidden></select>
               <button type="button" id="btn-history-reload" class="btn btn-secondary btn-sm">刷新</button>
@@ -144,13 +170,19 @@
           </div>
 
           <div id="subtab-events" class="subtab-body">
-            <div id="event-list" class="timeline"></div>
-            <div class="load-more-wrap">
-              <button type="button" id="btn-events-more" class="btn btn-secondary" hidden>加载更多</button>
+            <div id="events-new-bar" class="logs-new-bar" hidden>
+              <button type="button" id="btn-events-new" class="logs-new-btn">有 0 条新变动</button>
             </div>
+            <div id="events-capped-note" class="capped-note" hidden></div>
+            <div id="event-list" class="timeline"></div>
+            <div id="pager-events" class="pager-host" hidden></div>
           </div>
 
           <div id="subtab-notifications" class="subtab-body" hidden>
+            <div id="notif-new-bar" class="logs-new-bar" hidden>
+              <button type="button" id="btn-notif-new" class="logs-new-btn">有 0 条新发信记录</button>
+            </div>
+            <div id="notifications-capped-note" class="capped-note" hidden></div>
             <div class="notif-head notif-grid" aria-hidden="true">
               <div class="ncol-status">状态</div>
               <div class="ncol-subject">类型与主题</div>
@@ -159,6 +191,7 @@
               <div class="ncol-action">操作</div>
             </div>
             <div id="notif-list" class="notif-list"></div>
+            <div id="pager-notifications" class="pager-host" hidden></div>
           </div>
         </div>
       </section>
@@ -200,10 +233,9 @@
           <div id="logs-new-bar" class="logs-new-bar" hidden>
             <button type="button" id="btn-logs-new" class="logs-new-btn">有 0 条新日志</button>
           </div>
+          <div id="logs-capped-note" class="capped-note" hidden></div>
           <div id="log-list" class="log-list"></div>
-          <div class="load-more-wrap logs-more-wrap">
-            <button type="button" id="btn-logs-more" class="btn btn-secondary" hidden>加载更多</button>
-          </div>
+          <div id="pager-logs" class="pager-host" hidden></div>
         </div>
       </section>
 
@@ -211,18 +243,18 @@
       <section id="view-settings" class="view" hidden role="tabpanel" aria-label="系统设置">
         <div class="settings-layout">
           <nav class="settings-nav" role="tablist" aria-label="设置分类">
-            <button type="button" class="settings-nav-btn is-active" data-settings-tab="collect" role="tab" aria-selected="true">
+            <button type="button" class="settings-nav-btn is-active" data-settings-tab="general" role="tab" aria-selected="true">
+              <span class="nav-ico" data-icon="gear" aria-hidden="true"></span>
+              <span class="nav-text">
+                <strong>通用设置</strong>
+                <small>网站名称、角标、图标、开源地址、默认每页条数与默认看板视图</small>
+              </span>
+            </button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="collect" role="tab" aria-selected="false">
               <span class="nav-ico" data-icon="sliders" aria-hidden="true"></span>
               <span class="nav-text">
                 <strong>采集设置</strong>
                 <small>轮询周期与采集源状态</small>
-              </span>
-            </button>
-            <button type="button" class="settings-nav-btn" data-settings-tab="proxy" role="tab" aria-selected="false">
-              <span class="nav-ico" data-icon="globe" aria-hidden="true"></span>
-              <span class="nav-text">
-                <strong>代理池设置</strong>
-                <small>出口归属、批量测速与策略</small>
               </span>
             </button>
             <button type="button" class="settings-nav-btn" data-settings-tab="smtp" role="tab" aria-selected="false">
@@ -232,10 +264,130 @@
                 <small>邮局预设与测试发信</small>
               </span>
             </button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="proxy" role="tab" aria-selected="false">
+              <span class="nav-ico" data-icon="globe" aria-hidden="true"></span>
+              <span class="nav-text">
+                <strong>代理池设置</strong>
+                <small>出口归属、批量测速与策略</small>
+              </span>
+            </button>
           </nav>
 
           <div class="settings-content">
-            <div id="settings-collect" class="panel settings-card" data-settings-panel="collect">
+            <div id="settings-general" class="panel settings-card" data-settings-panel="general">
+              <div class="panel-head">
+                <div class="panel-title-wrap">
+                  <h2>通用设置</h2>
+                  <p class="panel-sub">网站名称、角标、图标、开源地址、默认每页条数与默认看板视图</p>
+                </div>
+                <span id="general-status-tag" class="badge badge-muted">加载中…</span>
+              </div>
+              <div class="settings-body">
+                <div id="general-load-error" class="result-box result-error" role="alert" hidden></div>
+                <form id="general-form" class="general-form" novalidate>
+                  <section class="settings-section">
+                    <div class="section-title">网站标识</div>
+                    <div class="form-grid">
+                      <div class="form-field">
+                        <div class="field-label-row">
+                          <label class="field-label" for="general-site-name">网站名称</label>
+                          <span class="field-counter" id="general-site-name-count">0 / 40</span>
+                        </div>
+                        <input id="general-site-name" class="input" type="text" autocomplete="off" spellcheck="false" aria-describedby="general-site-name-hint general-site-name-error">
+                        <div class="field-hint" id="general-site-name-hint">显示在顶栏、浏览器标题与页脚，1–40 个字符。</div>
+                        <div class="field-error" id="general-site-name-error" role="alert" hidden></div>
+                      </div>
+                      <div class="form-field">
+                        <div class="field-label-row">
+                          <label class="field-label" for="general-site-tag">角标</label>
+                          <span class="field-counter" id="general-site-tag-count">0 / 16</span>
+                        </div>
+                        <input id="general-site-tag" class="input" type="text" autocomplete="off" spellcheck="false" aria-describedby="general-site-tag-hint general-site-tag-error">
+                        <div class="field-hint" id="general-site-tag-hint">可选，留空则隐藏顶栏角标，最多 16 个字符。</div>
+                        <div class="field-error" id="general-site-tag-error" role="alert" hidden></div>
+                      </div>
+                    </div>
+                    <div class="brand-preview">
+                      <span class="brand-preview-label">实时预览（保存后生效）</span>
+                      <div class="brand-preview-card">
+                        <span class="brand-preview-mark" id="general-preview-mark" aria-hidden="true"></span>
+                        <span class="brand-preview-title">
+                          <span class="brand-preview-name" id="general-preview-name"></span>
+                          <span class="brand-preview-tag" id="general-preview-tag"></span>
+                        </span>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section class="settings-section">
+                    <div class="section-title">网站图标</div>
+                    <div class="segmented icon-mode-seg" role="group" aria-label="图标来源">
+                      <button type="button" class="seg-btn is-active" id="general-icon-mode-preset" data-icon-mode="preset" aria-pressed="true">内置图标</button>
+                      <button type="button" class="seg-btn" id="general-icon-mode-upload" data-icon-mode="upload" aria-pressed="false">上传图片</button>
+                    </div>
+                    <div id="general-preset-grid" class="icon-preset-grid" role="radiogroup" aria-label="内置图标"></div>
+                    <div id="general-upload-zone" class="icon-upload-zone" hidden>
+                      <div class="icon-upload-preview" id="general-upload-preview" aria-hidden="true"></div>
+                      <div class="icon-upload-info">
+                        <div class="icon-upload-actions">
+                          <label class="sr-only" for="general-icon-file">选择图标图片</label>
+                          <input id="general-icon-file" type="file" class="sr-only" accept="image/png,image/jpeg,image/webp,image/x-icon,image/vnd.microsoft.icon,.png,.jpg,.jpeg,.webp,.ico">
+                          <button type="button" id="general-icon-choose" class="btn btn-secondary btn-sm">选择图片</button>
+                          <button type="button" id="general-icon-replace" class="btn btn-secondary btn-sm" hidden>更换图片</button>
+                          <button type="button" id="general-icon-remove" class="btn btn-ghost btn-sm" hidden>移除图片</button>
+                        </div>
+                        <div class="field-hint">PNG / JPEG / WebP / ICO，最大 64 KiB</div>
+                        <div class="field-error" id="general-icon-error" role="alert" hidden></div>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section class="settings-section">
+                    <div class="section-title">开源仓库</div>
+                    <div class="form-field">
+                      <label class="field-label" for="general-repo-url">开源仓库地址</label>
+                      <input id="general-repo-url" class="input mono-input" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="输入 HTTPS 仓库地址" aria-describedby="general-repo-url-hint general-repo-url-error">
+                      <div class="field-hint" id="general-repo-url-hint">留空后隐藏顶栏和页脚入口</div>
+                      <div class="field-error" id="general-repo-url-error" role="alert" hidden></div>
+                    </div>
+                  </section>
+
+                  <section class="settings-section">
+                    <div class="section-title">浏览默认值</div>
+                    <div class="form-grid">
+                      <div class="form-field">
+                        <label class="field-label" for="general-default-page-size">默认每页条数</label>
+                        <select id="general-default-page-size" class="select">
+                          <option value="20">20</option>
+                          <option value="30">30</option>
+                          <option value="50">50</option>
+                          <option value="100">100</option>
+                          <option value="300">300</option>
+                          <option value="0">全部</option>
+                        </select>
+                        <div class="field-hint">本页临时条数覆写与个人看板视图选择优先于此处默认值。</div>
+                      </div>
+                      <div class="form-field">
+                        <label class="field-label" for="general-default-product-view">默认看板视图</label>
+                        <select id="general-default-product-view" class="select">
+                          <option value="list">列表视图</option>
+                          <option value="card">卡片视图</option>
+                        </select>
+                        <div class="field-hint">仅当未在机型看板手动切换视图时生效。</div>
+                      </div>
+                    </div>
+                  </section>
+
+                  <div id="general-form-error" class="field-error general-form-error" role="alert" tabindex="-1" hidden></div>
+                  <div class="general-form-actions">
+                    <span id="general-save-note" class="field-hint" role="status"></span>
+                    <button type="submit" id="btn-general-save" class="btn btn-ink">保存设置</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <div id="settings-collect" class="panel settings-card" data-settings-panel="collect" hidden>
               <div class="panel-head">
                 <div class="panel-title-wrap">
                   <h2>采集设置</h2>
@@ -244,6 +396,17 @@
                 <span id="source-health-inline" class="muted"></span>
               </div>
               <div id="source-settings-body" class="settings-body"></div>
+            </div>
+
+            <div id="settings-smtp" class="panel settings-card" data-settings-panel="smtp" hidden>
+              <div class="panel-head">
+                <div class="panel-title-wrap">
+                  <h2>发信设置（SMTP）</h2>
+                  <p class="panel-sub">补货提醒邮件投递配置与测试</p>
+                </div>
+                <span id="smtp-status-tag" class="badge badge-muted">未加载</span>
+              </div>
+              <div id="smtp-settings-body" class="settings-body"></div>
             </div>
 
             <div id="settings-proxy" class="panel settings-card" data-settings-panel="proxy" hidden>
@@ -274,18 +437,8 @@
                   <div class="pcol-actions">操作</div>
                 </div>
                 <div id="proxy-list" class="proxy-list"></div>
+                <div id="pager-proxies" class="pager-host" hidden></div>
               </div>
-            </div>
-
-            <div id="settings-smtp" class="panel settings-card" data-settings-panel="smtp" hidden>
-              <div class="panel-head">
-                <div class="panel-title-wrap">
-                  <h2>发信设置（SMTP）</h2>
-                  <p class="panel-sub">补货提醒邮件投递配置与测试</p>
-                </div>
-                <span id="smtp-status-tag" class="badge badge-muted">未加载</span>
-              </div>
-              <div id="smtp-settings-body" class="settings-body"></div>
             </div>
           </div>
         </div>
@@ -293,9 +446,11 @@
     </main>
 
     <footer class="footer">
-      <span>GreenCloud 库存监控 · 数据每 5 秒自动刷新（页面隐藏时暂停）</span>
+      <span id="footer-brand-name">GreenCloud 库存监控 · 数据每 5 秒自动刷新（页面隐藏时暂停）</span>
       <span class="footer-sep">·</span>
       <span>时间显示时区：Asia/Shanghai（UTC+8）</span>
+      <span class="footer-sep" id="footer-repo-sep" hidden>·</span>
+      <a id="footer-repo-link" class="footer-link" target="_blank" rel="noopener noreferrer" hidden>开源仓库 ↗</a>
     </footer>
   </div>
 

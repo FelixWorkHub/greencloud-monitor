@@ -80,9 +80,12 @@ GreenCloud Monitor 定期读取公开的 WHMCS 商品列表，在库存达到用
 │   │   ├── sources.go             # 采集源、主机限制与运行记录
 │   │   ├── products.go            # 商品、规则与事件查询
 │   │   ├── notifications.go       # 通知记录与发信设置
+│   │   ├── general_settings.go    # 通用设置 KV 持久化，复用 settings 表
+│   │   ├── pagination.go          # 统一页码分页计算与 1,000 条安全上限
 │   │   ├── proxies.go             # 代理、测试结果与策略
 │   │   ├── logs.go                # 系统日志写入和检索
 │   │   ├── cleanup.go             # 分批清理历史数据
+│   │   ├── general_settings_test.go # 通用设置校验与持久化测试
 │   │   └── store_test.go          # 存储、迁移与清理测试
 │   ├── proxypool/
 │   │   ├── proxypool.go           # 配置校验、凭据绑定与轮询选路
@@ -98,6 +101,7 @@ GreenCloud Monitor 定期读取公开的 WHMCS 商品列表，在库存达到用
 │   └── web/
 │       ├── server.go              # 路由、认证、安全响应头与静态资源
 │       ├── api.go                 # REST 处理、请求校验和响应映射
+│       ├── general.go             # 通用设置读取/保存校验与审计
 │       ├── web_test.go            # 接口与安全策略测试
 │       └── static/
 │           ├── index.html         # 页面结构
@@ -286,6 +290,8 @@ sequenceDiagram
 | [schema_v2.sql](../internal/store/schema_v2.sql) | 新增 `proxies`、`system_logs` 及其索引。 |
 | [schema_v3.sql](../internal/store/schema_v3.sql) | 在 `proxies` 上追加出口 IP、国家或地区、城市及最近测试阶段等字段，不重建代理记录。 |
 
+通用设置（网站名称、角标、图标、开源仓库地址、默认每页条数与默认看板视图）以 JSON 形式作为键值记录存入既有 `settings` 表，由 [general_settings.go](../internal/store/general_settings.go) 负责读取、规范化与事务内保存，不新增表，数据库 schema 保持 v3。若已有记录损坏或无法通过规范化，读取会报错，保存也会拒绝覆盖。
+
 #### 慢操作的并发与清理
 
 单连接只能串行执行 SQL，无法保证一次跨网络的测试期间配置始终不变。[UpdateProxyTestResultCAS](../internal/store/proxies.go) 保存测量结果时同时比对 `id`、`updated_at` 和 `last_test_at`。如果用户刚编辑了代理，或另一份结果已经写入，旧测量不会覆盖新数据。接口可以分别返回测量是否成功、结果是否保存。
@@ -329,7 +335,7 @@ sequenceDiagram
 
 HTTP 服务通常有 30 秒写超时。[批测路由](../internal/web/api.go) `POST /api/v1/proxies/test-all` 单独使用 `http.ResponseController.SetWriteDeadline` 将本次响应写期限设为 48 秒，给汇总和序列化留出时间。部署反向代理时也要为这条路由预留相应时间。
 
-### 4.6 系统日志取证与原生零构建前端
+### 4.6 系统日志取证、通用设置与原生零构建前端
 
 #### 从一次运行追到一封邮件
 
@@ -346,6 +352,20 @@ HTTP 服务通常有 30 秒写超时。[批测路由](../internal/web/api.go) `P
 - 页面可见时，`schedulePoll` 通常在上次请求结束 5 秒后再请求 `GET /api/v1/products`。断线时逐步退避，最长 30 秒。切到后台暂停轮询，重新可见时立即同步。这些请求只读本地数据，不增加源站采集次数。
 - `handleListProducts` 在计算响应的 SHA-256 前将 `ServerTime` 留空，避免每秒变化的时钟使 ETag 失效。浏览器发送 `If-None-Match`，收到 304 后仅更新连接与同步状态。这里的 ETag 与采集器保存的源站 ETag 分属不同链路。
 - 有变化时按商品 ID 复用行和详情节点，保留仍在列表中的展开抽屉，用 `data-focus-key` 找回键盘焦点。日志视图在顶部插入新记录前后测量原首行的位置差，通过 `scrollBy` 补偿位移，让读者能接着查看原来的日志。
+
+#### 通用设置、统一分页与双视图（v1.3）
+
+[general.go](../internal/web/general.go) 提供 `GET /api/v1/settings/general` 与 `PUT /api/v1/settings/general`，读写 `model.GeneralSettings`。保存时复用 `store.SaveGeneralSettings` 的规范化逻辑，非法输入返回 400，成功后写入一条上下文为空的 `system.general_updated` 审计日志（不记录具体设置内容）。校验边界如下。
+
+- **站点标识。** 网站名称去除首尾空白后 1–40 个字符，角标最多 16 个字符，均拒绝控制字符；默认每页条数必须属于统一分页档位，默认看板视图为 `list` 或 `card`。
+- **图标三层校验。** 图标仅接受 6 款内置矢量预设，或 `data:image/...;base64,` 形式的本地上传图。上传图依次校验：① MIME 白名单（PNG、JPEG、WebP、ICO，即 `x-icon` / `vnd.microsoft.icon`）；② Base64 严格解码后 1 字节至 64 KiB；③ 文件头魔数匹配（PNG 签名、JPEG `FF D8 FF`、`RIFF....WEBP`、ICO `00 00 01 00`）。不接受 SVG，前端同样执行这三层检查。图片以 data URL 保存与显示，不需要新增 CSP 来源，也不放宽现有脚本同源策略。
+- **开源仓库地址。** 允许留空；非空时最长 256 个字符、拒绝控制字符，必须是 `https` 链接且不带用户信息。主机名做本地格式校验：禁止私有/回环等非公网 IP 字面量、保留 TLD 与内网后缀，域名标签符合常规规则。该检查只做本地解析，不发起 DNS 或外网请求；留空时前端自动隐藏顶栏最右侧 GitHub 图标与移动端页脚链接。
+
+**统一分页协议。** [pagination.go](../internal/store/pagination.go) 的 `listPage` 在同一个 SQLite 事务快照内完成 `COUNT(*)` 与 `LIMIT/OFFSET` 查询，保证总数与当前页一致。`GET /api/v1/events`、`GET /api/v1/notifications`、`GET /api/v1/logs` 在请求带有 `page` 或 `page_size` 时启用页码分页，响应附带 `total`、`page`、`page_size`、`total_pages` 与 `capped`。`page_size` 仅接受 `20`、`30`、`50`、`100`、`300` 或 `all`（等价于 `0`）；`all` 单次最多返回最新 1,000 条，总数超过时 `capped` 为 `true`。`page` 超过总页数时钳制到最后一页。未携带分页参数时保持 v1.2 的游标/条数契约：事件与通知使用 `cursor`、`next_cursor`、`limit`（上限 200），日志使用 `before_id`、`has_more`、`next_before_id`、`limit`（默认 100、上限 200）。
+
+**事件多维筛选。** `GET /api/v1/events` 在 `product_id`、`kind` 之外新增 `location`（机房键）与 `q`（机型名称/PID 关键词，最多 100 个字符），多个条件按 AND 组合。事件响应补充 `location_display` 与 `location_key` 字段，供时间线展示机房名称并支持从机型详情携带产品 ID 一键跳转到该机型的完整时间线。
+
+**前端设置与看板。** 设置页使用 4 栏子导航，顺序固定为**通用设置 → 采集设置 → 发信设置（SMTP） → 代理池设置**，与 `SETTINGS_TABS` 一致。全站共用统一分页器与全局默认每页条数：机型看板与代理池在前端切片分页，变动时间线、发信记录与系统日志走后端页码分页。机型看板支持「列表 / 卡片」双视图切换，卡片网格在宽屏 3 列、平板 2 列、手机 1 列，两种视图共享筛选、排序、分页与展开详情状态。顶栏开源图标由 `externalAnchor` 构造受控外部链接（`target="_blank"` 与 `rel="noopener noreferrer"`），图标以 `createElementNS` 生成内联 SVG，不拼接 `innerHTML`，也不引入外部脚本或样式来源。
 
 ## 5. 纵深安全边界
 

@@ -513,3 +513,44 @@ func TestProxyCASAndReset(t *testing.T) {
 		}
 	}
 }
+
+func TestPageOrderFiltersAndSnapshot(t *testing.T) {
+	s := openTest(t, "")
+	ctx := t.Context()
+	exec(t, s, insertProduct, "a_b", "unknown", nil)
+	exec(t, s, `INSERT INTO stock_events(product_id,revision,kind,after_json,observed_at) VALUES
+        (1,1,'discovered','{}',20),(1,2,'restocked','{}',20),(1,3,'sold_out','{}',10)`)
+	exec(t, s, `INSERT INTO notification_logs(category,dedupe_key,status,created_at) VALUES
+        ('test','one','failed',20),('test','two','failed',20),('test','three','failed',10)`)
+	exec(t, s, `INSERT INTO system_logs(created_at,level,module,message,detail_json) VALUES
+        (20,'INFO','system','A_B','{}'),(20,'INFO','system','other','{"value":"a_b"}'),(10,'INFO','system','axb','{}')`)
+	req := PageRequest{Page: 9, PageSize: 20}
+	events, page, err := s.ListEventsPage(ctx, EventFilter{Query: "A_B"}, req)
+	must(t, err)
+	if *page != (PageInfo{Total: 3, Page: 1, PageSize: 20, TotalPages: 1}) || len(events) != 3 || events[0].ID != 2 || events[1].ID != 1 || events[2].ID != 3 {
+		t.Fatalf("event page = %+v %+v", page, events)
+	}
+	notes, page, err := s.ListNotificationsPage(ctx, "test", "failed", req)
+	must(t, err)
+	if page.Total != 3 || len(notes) != 3 || notes[0].ID != 2 || notes[1].ID != 1 || notes[2].ID != 3 {
+		t.Fatalf("notification page = %+v %+v", page, notes)
+	}
+	logs, page, err := s.ListSystemLogsPage(ctx, SystemLogFilter{Query: "a_b", BeforeID: 1, Limit: 1}, req)
+	must(t, err)
+	if page.Total != 2 || len(logs) != 2 || logs[0].ID != 2 || logs[1].ID != 1 {
+		t.Fatalf("log page = %+v %+v", page, logs)
+	}
+	for _, invalid := range []PageRequest{{Page: 0, PageSize: 20}, {Page: 1, PageSize: -1}, {Page: 1, PageSize: 15}} {
+		if _, _, err := s.ListEventsPage(ctx, EventFilter{}, invalid); err == nil {
+			t.Errorf("accepted %+v", invalid)
+		}
+	}
+	// A failed SELECT after counting must release the single connection.
+	exec(t, s, `UPDATE stock_events SET observed_at='invalid' WHERE id=1`)
+	if _, _, err := s.ListEventsPage(ctx, EventFilter{}, req); err == nil {
+		t.Fatal("scan failure ignored")
+	}
+	if s.db.Stats().InUse != 0 {
+		t.Fatal("page read leaked transaction")
+	}
+}

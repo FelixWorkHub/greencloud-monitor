@@ -7,13 +7,16 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -2966,6 +2969,328 @@ func TestSettingsMutationLogs(t *testing.T) {
 	for event := range want {
 		if !found[event] {
 			t.Errorf("missing settings mutation log %q", event)
+		}
+	}
+}
+
+func TestGeneralSettingsAPI(t *testing.T) {
+	f := newWebFixture(t, withoutFixture())
+	const path = "/api/v1/settings/general"
+	defaults := model.GeneralSettings{SiteName: "GreenCloud", SiteTag: "监控", IconMode: "preset", IconPreset: "shield_pulse", RepoURL: "https://github.com/FelixWorkHub/greencloud-monitor", DefaultPageSize: 20, DefaultProductView: "list"}
+	get := func() model.GeneralSettings {
+		t.Helper()
+		rec := f.request("GET", path, nil)
+		if rec.Code != 200 {
+			t.Fatalf("GET = %d: %s", rec.Code, rec.Body.String())
+		}
+		return decodeBody[generalResponse](t, rec).Settings
+	}
+	if got := get(); got != defaults {
+		t.Fatalf("GET defaults = %+v", got)
+	}
+	for _, method := range []string{"GET", "PUT"} {
+		if rec := f.request(method, path, defaults, withoutAuth); rec.Code != 401 {
+			t.Errorf("%s without auth = %d", method, rec.Code)
+		}
+	}
+	for _, opt := range []reqOption{withoutOrigin, withHeader("Origin", "https://foreign.example.org"), withHeader("Sec-Fetch-Site", "cross-site")} {
+		if rec := f.request("PUT", path, defaults, opt); rec.Code != 403 {
+			t.Errorf("CSRF = %d", rec.Code)
+		}
+	}
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	defer slog.SetDefault(previous)
+	in := model.GeneralSettings{SiteName: "  UniqueSite  ", SiteTag: " UniqueTag ", IconMode: "upload", IconPreset: "globe_ring", IconDataURL: "data:image/png;base64,iVBORw0KGgo=", RepoURL: "https://example.org/unique-path", DefaultPageSize: 300, DefaultProductView: "card"}
+	rec := f.request("PUT", path, in, withoutOrigin, withHeader("Referer", "http://monitor.local/settings"))
+	if rec.Code != 200 {
+		t.Fatalf("PUT = %d: %s", rec.Code, rec.Body.String())
+	}
+	in.SiteName, in.SiteTag = "UniqueSite", "UniqueTag"
+	if decodeBody[generalResponse](t, rec).Settings != in || get() != in {
+		t.Fatal("normalized PUT and GET differ")
+	}
+	logs, _, err := f.st.ListSystemLogs(t.Context(), store.SystemLogFilter{Module: "system"})
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("audit entries = %v %v", logs, err)
+	}
+	entry := logs[0]
+	var detail map[string]any
+	if err := json.Unmarshal([]byte(entry.DetailJSON), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if entry.Message != "已更新通用设置" || entry.Level != "INFO" || detail["v"] != float64(1) || detail["event"] != "system.general_updated" || detail["stage"] != "settings" || len(detail) != 3 {
+		t.Fatalf("unexpected audit = %+v", entry)
+	}
+	for _, sensitive := range []string{in.SiteName, in.SiteTag, "data:image", "iVBORw", "example.org", "unique-path", in.IconPreset, "site_name", "repo_url", "icon_data_url"} {
+		if strings.Contains(entry.Message+entry.DetailJSON+output.String(), sensitive) {
+			t.Errorf("audit leaked %s", sensitive)
+		}
+	}
+	in.SiteTag, in.RepoURL, in.DefaultPageSize, in.IconDataURL = "", "", 0, ""
+	rec = f.request("PUT", path, in)
+	in.IconMode = "preset"
+	if rec.Code != 200 || decodeBody[generalResponse](t, rec).Settings != in || get() != in {
+		t.Fatal("explicit zero, empty strings or fallback lost")
+	}
+	if _, err := f.st.DB().Exec(`UPDATE settings SET value_json='broken-private-data' WHERE key='general_settings'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"GET", "PUT"} {
+		rec := f.request(method, path, defaults)
+		if rec.Code != 500 || strings.Contains(rec.Body.String(), "broken-private-data") {
+			t.Errorf("%s corrupt row status = %d", method, rec.Code)
+		}
+	}
+}
+
+func TestGeneralSettingsRejectsInvalidRequests(t *testing.T) {
+	f := newWebFixture(t, withoutFixture())
+	const path = "/api/v1/settings/general"
+	g := model.DefaultGeneralSettings()
+	g.SiteName, g.SiteTag = strings.Repeat("云", 40), strings.Repeat("监", 16)
+	if rec := f.request("PUT", path, g); rec.Code != 200 {
+		t.Fatalf("seed = %d", rec.Code)
+	}
+	check := func(name string, body any, status int) {
+		t.Helper()
+		rec := f.request("PUT", path, body)
+		if rec.Code != status || !strings.Contains(rec.Body.String(), `"error"`) || strings.Contains(rec.Body.String(), "private-marker") {
+			t.Errorf("%s = %d, want %d with safe error", name, rec.Code, status)
+		}
+	}
+	raw := string(mustJSON(t, g))
+	for _, body := range []string{"null", "[]", "{}", raw + " {}", raw + " extra", `{"settings":` + raw + `}`} {
+		check("object", body, 400)
+	}
+	check("oversize", `{"site_name":"`+strings.Repeat("x", 1<<20)+`"}`, 413)
+	check("oversize malformed", strings.Repeat("x", 1<<20+1), 413)
+	chunked := f.request("PUT", path, raw+strings.Repeat(" ", 1<<20), func(r *http.Request) { r.ContentLength = -1 })
+	if chunked.Code != 413 {
+		t.Errorf("oversize streaming body = %d", chunked.Code)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range fields {
+		delete(fields, key)
+		check("missing "+key, fields, 400)
+		fields[key] = nil
+		check("null "+key, fields, 400)
+		fields[key] = value
+	}
+	large := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(append([]byte{255, 216, 255}, make([]byte, 65537-3)...))
+	for key, invalid := range map[string][]any{
+		"unknown": {"private-marker"}, "site_name": {"  ", "\tbad", strings.Repeat("云", 41), true}, "site_tag": {"a\n", strings.Repeat("云", 17)},
+		"icon_mode": {"none"}, "icon_preset": {"none"}, "icon_data_url": {large, "data:image/svg+xml;base64,AAAA", "data:image/png;base64,/9j/", "data:image/png;base64,====", "data:image/jpeg;base64,/9j/\n", "javascript:private-marker"},
+		"repo_url":          {"http://example.org", "https://private-marker@example.org", "https://localhost", "https://127.0.0.1", "https://10.0.0.2", "https://[::1]", "https://example.org:70000", "https://intranet"},
+		"default_page_size": {"all", "20", 1, 20.5, -1, 301, true}, "default_product_view": {"grid"},
+	} {
+		for i, v := range invalid {
+			if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+				t.Fatal(err)
+			}
+			fields[key] = v
+			check(fmt.Sprintf("%s[%d]", key, i), fields, 400)
+			delete(fields, key)
+		}
+	}
+	if got := decodeBody[generalResponse](t, f.request("GET", path, nil)).Settings; got != g {
+		t.Fatal("invalid PUT changed saved values")
+	}
+	logs, _, err := f.st.ListSystemLogs(t.Context(), store.SystemLogFilter{Module: "system"})
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("invalid PUT generated audit: %v, %v", logs, err)
+	}
+}
+
+func TestEventLocationAndSearch(t *testing.T) {
+	f := newWebFixture(t, withoutFixture())
+	_, err := f.st.DB().Exec(`INSERT INTO products(id,source_id,external_id,name,location_key,location_display,stock_state,first_seen_at,last_seen_at,changed_at) VALUES
+        (1,1,'PID-A','Fast 50%','k1','Hong Kong','unknown',1,1,1),
+        (2,1,'PID_B','Fast 50%','k2','Tokyo','unknown',1,1,1),
+        (3,1,'C','Other','','','unknown',1,1,1);
+        INSERT INTO stock_events(product_id,revision,kind,after_json,observed_at) VALUES
+        (1,1,'discovered','{}',10),(2,1,'discovered','{}',10),(1,2,'sold_out','{}',11),(3,1,'discovered','{}',10)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"", "page_size=20&"} {
+		for _, test := range []struct{ query, ids string }{
+			{"location=k1", "31"}, {"location=Hong+Kong", ""}, {"q=++fAsT+", "321"}, {"q=pid-a", "31"}, {"q=oKYo", "2"},
+			{"q=%25", "321"}, {"q=_", "2"}, {"q=+", "3421"}, {"q=" + url.QueryEscape("' OR 1=1 --"), ""},
+			{"q=fast&location=k1&kind=discovered&product_id=1", "1"}, {"q=fast&location=k1&product_id=2", ""},
+			{"kind=unknown", ""}, {"product_id=0&kind=sold_out", "3"}, {"q=" + url.QueryEscape(strings.Repeat("云", 100)), ""},
+		} {
+			rec := f.request("GET", "/api/v1/events?"+prefix+test.query, nil)
+			if rec.Code != 200 {
+				t.Fatalf("%s%s = %d", prefix, test.query, rec.Code)
+			}
+			got := decodeBody[eventsResponse](t, rec)
+			var ids string
+			for _, event := range got.Events {
+				ids += strconv.FormatInt(event.ID, 10)
+				if event.ProductID == 1 && (event.LocationKey != "k1" || event.LocationDisplay != "Hong Kong") {
+					t.Errorf("event = %+v", event)
+				}
+			}
+			if ids != test.ids || got.Events == nil || (prefix != "" && (got.PageInfo == nil || got.Total != len(test.ids))) {
+				t.Fatalf("%s%s = %s, want IDs %s", prefix, test.query, rec.Body.String(), test.ids)
+			}
+		}
+		for _, bad := range []string{"q=" + url.QueryEscape(strings.Repeat("云", 101)), "product_id=-1", "product_id=bad"} {
+			if rec := f.request("GET", "/api/v1/events?"+prefix+bad, nil); rec.Code != 400 {
+				t.Errorf("invalid filter = %d", rec.Code)
+			}
+		}
+	}
+	rec := f.request("GET", "/api/v1/events?product_id=3", nil)
+	if !strings.Contains(rec.Body.String(), `"location_key":""`) || !strings.Contains(rec.Body.String(), `"location_display":""`) {
+		t.Fatal("empty location fields omitted")
+	}
+	if _, err := f.st.DB().Exec(`UPDATE products SET location_key='moved',location_display='Paris' WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	rec = f.request("GET", "/api/v1/events?location=moved&q=paris&limit=1&cursor=3", nil)
+	got := decodeBody[eventsResponse](t, rec)
+	if len(got.Events) != 1 || got.Events[0].ID != 1 || got.Events[0].LocationDisplay != "Paris" {
+		t.Fatal("cursor did not use current product location")
+	}
+}
+
+func TestListPageAndLegacyContracts(t *testing.T) {
+	f := newWebFixture(t, withoutFixture())
+	paths := []string{"events", "notifications", "logs"}
+	type pageCase struct {
+		query                    string
+		total, page, size, pages int
+		capped                   bool
+		count, first             int
+	}
+	checkPage := func(name string, tc pageCase) {
+		t.Helper()
+		path := "/api/v1/" + name + "?" + tc.query
+		rec := f.request("GET", path, nil)
+		if rec.Code != 200 {
+			t.Fatalf("%s = %d %s", path, rec.Code, rec.Body.String())
+		}
+		body := decodeBody[map[string]json.RawMessage](t, rec)
+		fields := map[string]any{"total": tc.total, "page": tc.page, "page_size": tc.size, "total_pages": tc.pages, "capped": tc.capped}
+		switch name {
+		case "events":
+			fields["next_cursor"] = ""
+		case "logs":
+			fields["has_more"] = false
+			fields["next_before_id"] = 0
+		}
+		for key, value := range fields {
+			if !bytes.Equal(body[key], mustJSON(t, value)) {
+				t.Fatalf("%s %s = %s want %v", path, key, body[key], value)
+			}
+		}
+		var items []struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(body[name], &items); err != nil || items == nil || len(items) != tc.count {
+			t.Fatalf("%s got %d rows, want %d, err %v", path, len(items), tc.count, err)
+		}
+		for i, item := range items {
+			if item.ID != int64(tc.first-i) {
+				t.Fatalf("%s row %d id = %d want %d", path, i, item.ID, tc.first-i)
+			}
+		}
+	}
+	for _, name := range paths {
+		checkPage(name, pageCase{"page=9", 0, 1, 20, 1, false, 0, 0})
+		checkPage(name, pageCase{"page_size=all", 0, 1, 0, 1, false, 0, 0})
+		for _, invalid := range []string{"page", "page=", "page=0", "page=-1", "page=x", "page=1.0", "page=%2B1", "page=9223372036854775808", "page_size=", "page_size=-1", "page_size=25", "page_size=020", "page_size=ALL", "page_size=9999999999999999999999"} {
+			if rec := f.request("GET", "/api/v1/"+name+"?"+invalid, nil); rec.Code != 400 {
+				t.Errorf("%s?%s = %d", name, invalid, rec.Code)
+			}
+		}
+	}
+	// Equal timestamps force the secondary ID ordering on every page boundary.
+	_, err := f.st.DB().Exec(`INSERT INTO products(source_id,external_id,name,stock_state,first_seen_at,last_seen_at,changed_at) VALUES(1,'A','First','unknown',1,1,1);
+        WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+        INSERT INTO stock_events(product_id,revision,kind,after_json,observed_at)
+            SELECT 1,n,CASE WHEN n<=41 THEN 'discovered' ELSE 'sold_out' END,'{}',1 FROM seq;
+        INSERT INTO notification_logs(category,dedupe_key,status,created_at,payload_json)
+            SELECT CASE WHEN id<=42 THEN 'stock' ELSE 'test' END,id,CASE WHEN id=42 THEN 'accepted' ELSE 'failed' END,1,'{"raw":"private-marker"}' FROM stock_events ORDER BY id;
+        INSERT INTO system_logs(created_at,level,module,message)
+            SELECT 1,CASE WHEN id=43 THEN 'WARN' ELSE 'INFO' END,CASE WHEN id=42 THEN 'auth' ELSE 'system' END,CASE WHEN id<=43 THEN 'some_thing' ELSE 'other' END FROM stock_events ORDER BY id;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range paths {
+		checkPage(name, pageCase{"page_size=0&page=20", 1000, 1, 0, 1, false, 1000, 1000})
+	}
+	_, err = f.st.DB().Exec(`INSERT INTO stock_events(product_id,revision,kind,after_json,observed_at) VALUES(1,1001,'sold_out','{}',1);
+        INSERT INTO notification_logs(category,dedupe_key,status,created_at) VALUES('test','last','pending',1);
+        INSERT INTO system_logs(created_at,level,module,message) VALUES(1,'INFO','system','other');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filters := map[string]string{"events": "kind=discovered&product_id=1", "notifications": "category=stock&status=failed", "logs": "module=+system+&level=+info+&q=+SOME_+"}
+	for _, name := range paths {
+		for _, tc := range []pageCase{
+			{"page=2", 1001, 2, 20, 51, false, 20, 981},
+			{"page_size=30", 1001, 1, 30, 34, false, 30, 1001},
+			{"page_size=50&page=21", 1001, 21, 50, 21, false, 1, 1},
+			{"page_size=100&page=9223372036854775807", 1001, 11, 100, 11, false, 1, 1},
+			{"page_size=300&page=2", 1001, 2, 300, 4, false, 300, 701},
+			{"page_size=all&page=3", 1001, 1, 0, 1, true, 1000, 1001},
+			{"page_size=0", 1001, 1, 0, 1, true, 1000, 1001},
+			{"page=9&limit=x&cursor=-1&before_id=bad&" + filters[name], 41, 3, 20, 3, false, 1, 1},
+		} {
+			checkPage(name, tc)
+		}
+	}
+	for _, tc := range []struct {
+		name, query string
+		count       int
+		cursor      string
+	}{
+		{"events", "", 50, `"952"`}, {"events", "product_id=1&limit=5", 5, `"997"`}, {"events", "limit=250", 200, `"802"`},
+		{"notifications", "", 50, ""}, {"notifications", "limit=250", 200, ""},
+		{"logs", "", 100, "902"}, {"logs", "before_id=20&limit=5", 5, "15"},
+	} {
+		rec := f.request("GET", "/api/v1/"+tc.name+"?"+tc.query, nil)
+		body := decodeBody[map[string]json.RawMessage](t, rec)
+		var items []json.RawMessage
+		if err := json.Unmarshal(body[tc.name], &items); err != nil || rec.Code != 200 || len(items) != tc.count {
+			t.Fatalf("legacy %+v = %d rows, %v", tc, len(items), err)
+		}
+		for _, field := range []string{"page", "page_size", "total", "total_pages", "capped"} {
+			if _, ok := body[field]; ok {
+				t.Errorf("legacy %s includes %s", tc.name, field)
+			}
+		}
+		switch tc.name {
+		case "events":
+			if len(body) != 2 || string(body["next_cursor"]) != tc.cursor {
+				t.Errorf("legacy event cursor = %s", body["next_cursor"])
+			}
+		case "notifications":
+			if len(body) != 1 || strings.Contains(rec.Body.String(), "private-marker") {
+				t.Error("unexpected legacy notification data")
+			}
+		case "logs":
+			if len(body) != 3 || string(body["next_before_id"]) != tc.cursor || string(body["has_more"]) != "true" {
+				t.Errorf("legacy log cursor = %s", body["next_before_id"])
+			}
+		}
+	}
+	if rec := f.request("GET", "/api/v1/logs?limit=201", nil); rec.Code != 400 {
+		t.Errorf("log limit 201 = %d", rec.Code)
+	}
+	if rec := f.request("GET", "/api/v1/logs?page=1&q="+strings.Repeat("x", 128), nil); rec.Code != 200 {
+		t.Errorf("log q 128 = %d", rec.Code)
+	}
+	for _, invalid := range []string{"module=unknown", "level=debug", "q=" + strings.Repeat("x", 129)} {
+		if rec := f.request("GET", "/api/v1/logs?page=1&"+invalid, nil); rec.Code != 400 {
+			t.Errorf("invalid log filter = %d", rec.Code)
 		}
 	}
 }
