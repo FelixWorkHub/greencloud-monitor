@@ -168,10 +168,11 @@ func BuildDetailV1(event, stage, code, cause, hint string, fields map[string]any
 
 var (
 	safeID      = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+	safeVersion = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}$`)
 	safeEvent   = regexp.MustCompile(`^(collector|watch|notify|proxy|auth|system)\.[a-z_]{1,48}$`)
 	safeAddr    = regexp.MustCompile(`^(http|https|socks5|socks5h)://([a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\]):[0-9]{1,5}$`)
 	credential  = regexp.MustCompile(`(?i)\b(?:basic|bearer|password|username|token|secret|cookie|authorization|credential|api[_-]?key)\b`)
-	contextKeys = strings.Fields(`run_id batch_id source_id trigger attempt attempts concurrency route proxy_id proxy exit_ip exit_location geo_status geo_elapsed_ms remote_ip dial_ms elapsed_ms http_status parsed_count in_stock_count out_of_stock_count unmetered_count unknown_count next_due_at not_before next_retry_at reason product_id external_id product_name location price_raw price_minor currency cycle event_id revision prev_state curr_state prev_qty curr_qty qty stock_state rule_id matched_count triggered_count enqueued_count mode total_count updated_count enqueued_immediate_count notification_id status enabled interval_s min_qty cooldown_s smtp_use_proxy notify_current notify_sold_out notify_increase notify_unmetered total ok_count fail_count incomplete_count unsaved_count geo_ok_count geo_unavailable_count category save_status`)
+	contextKeys = strings.Fields(`run_id batch_id source_id trigger attempt attempts concurrency route proxy_id proxy exit_ip exit_location geo_status geo_elapsed_ms remote_ip dial_ms elapsed_ms http_status parsed_count in_stock_count out_of_stock_count unmetered_count unknown_count next_due_at not_before next_retry_at reason product_id external_id product_name location price_raw price_minor currency cycle event_id revision prev_state curr_state prev_qty curr_qty qty stock_state rule_id matched_count triggered_count enqueued_count mode total_count updated_count enqueued_immediate_count notification_id status version enabled interval_s min_qty cooldown_s smtp_use_proxy notify_current notify_sold_out notify_increase notify_unmetered total ok_count fail_count incomplete_count unsaved_count geo_ok_count geo_unavailable_count category save_status`)
 	stages      = strings.Fields(`proxy_dns proxy_dial proxy_auth proxy_tunnel proxy_tls target_tls target_http target_body config target_dns target_dial parse commit batch complete schedule geo watch notify auth settings system`)
 	codes       = strings.Fields(`dns_error dial_timeout connection_refused proxy_auth_failed tunnel_handshake_failed proxy_tls_error tls_error target_timeout target_http_error tunnel_timeout proxy_unreachable config_error target_dns_error target_connection_refused transport_error target_body_error target_blocked challenge_detected stale_cache invalid_structure shrink_pending commit_failed batch_timeout canceled pool_exhausted`)
 )
@@ -213,7 +214,7 @@ func scalar(k string, v any) (any, bool) {
 	s, _ := v.(string)
 	if v == nil {
 		switch k {
-		case "mode", "total_count", "updated_count", "enqueued_immediate_count":
+		case "version", "mode", "total_count", "updated_count", "enqueued_immediate_count":
 			return nil, false
 		}
 		return nil, true
@@ -242,6 +243,8 @@ func scalar(k string, v any) (any, bool) {
 		return s, s == "toggle" || s == "overwrite"
 	case "route":
 		return s, s == "proxy" || s == "direct"
+	case "version":
+		return s, safeVersion.MatchString(s) && !credential.MatchString(s)
 	case "run_id", "batch_id", "external_id":
 		return s, safeID.MatchString(s) && !credential.MatchString(s)
 	case "product_name", "location", "price_raw", "name", "exit_location":

@@ -35,6 +35,7 @@ import (
 	"greencloud-monitor/internal/proxypool"
 	"greencloud-monitor/internal/store"
 	"greencloud-monitor/internal/syslog"
+	"greencloud-monitor/internal/version"
 	"greencloud-monitor/internal/watch"
 )
 
@@ -320,6 +321,16 @@ func TestStaticAssetsAndSecurityHeaders(t *testing.T) {
 }
 
 func TestAuth(t *testing.T) {
+	checkHealth := func(t *testing.T, rec *httptest.ResponseRecorder) healthResponse {
+		t.Helper()
+		for _, key := range []string{"version", "app_version", "commit", "build_date"} {
+			if strings.Contains(rec.Body.String(), `"`+key+`"`) {
+				t.Errorf("unauthenticated /healthz leaked %s", key)
+			}
+		}
+		return decodeBody[healthResponse](t, rec)
+	}
+
 	t.Run("healthz is unauthenticated and healthy", func(t *testing.T) {
 		f := newWebFixture(t)
 		f.col.Start(t.Context())
@@ -329,7 +340,7 @@ func TestAuth(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET /healthz = %d, want 200 (%s)", rec.Code, rec.Body.String())
 		}
-		body := decodeBody[healthResponse](t, rec)
+		body := checkHealth(t, rec)
 		if body.Status != "ok" || body.DB != "ok" || !body.SchedulerAlive || body.Time == "" {
 			t.Fatalf("healthz body = %+v", body)
 		}
@@ -348,7 +359,7 @@ func TestAuth(t *testing.T) {
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("GET /healthz before Start = %d, want 503", rec.Code)
 		}
-		body := decodeBody[healthResponse](t, rec)
+		body := checkHealth(t, rec)
 		if body.SchedulerAlive || body.DB != "ok" {
 			t.Fatalf("healthz body = %+v", body)
 		}
@@ -375,7 +386,7 @@ func TestAuth(t *testing.T) {
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("GET /healthz with closed DB = %d, want 503", rec.Code)
 		}
-		body := decodeBody[healthResponse](t, rec)
+		body := checkHealth(t, rec)
 		if body.DB != "error" || !body.SchedulerAlive {
 			t.Fatalf("healthz body = %+v", body)
 		}
@@ -2977,13 +2988,24 @@ func TestGeneralSettingsAPI(t *testing.T) {
 	f := newWebFixture(t, withoutFixture())
 	const path = "/api/v1/settings/general"
 	defaults := model.GeneralSettings{SiteName: "GreenCloud", SiteTag: "监控", IconMode: "preset", IconPreset: "shield_pulse", RepoURL: "https://github.com/FelixWorkHub/greencloud-monitor", DefaultPageSize: 20, DefaultProductView: "list"}
+	readSettings := func(rec *httptest.ResponseRecorder) model.GeneralSettings {
+		t.Helper()
+		body := decodeBody[struct {
+			Settings   model.GeneralSettings `json:"settings"`
+			AppVersion string                `json:"app_version"`
+		}](t, rec)
+		if body.AppVersion != version.Short() {
+			t.Errorf("app_version = %q, want %q", body.AppVersion, version.Short())
+		}
+		return body.Settings
+	}
 	get := func() model.GeneralSettings {
 		t.Helper()
 		rec := f.request("GET", path, nil)
 		if rec.Code != 200 {
 			t.Fatalf("GET = %d: %s", rec.Code, rec.Body.String())
 		}
-		return decodeBody[generalResponse](t, rec).Settings
+		return readSettings(rec)
 	}
 	if got := get(); got != defaults {
 		t.Fatalf("GET defaults = %+v", got)
@@ -3008,7 +3030,7 @@ func TestGeneralSettingsAPI(t *testing.T) {
 		t.Fatalf("PUT = %d: %s", rec.Code, rec.Body.String())
 	}
 	in.SiteName, in.SiteTag = "UniqueSite", "UniqueTag"
-	if decodeBody[generalResponse](t, rec).Settings != in || get() != in {
+	if readSettings(rec) != in || get() != in {
 		t.Fatal("normalized PUT and GET differ")
 	}
 	logs, _, err := f.st.ListSystemLogs(t.Context(), store.SystemLogFilter{Module: "system"})
@@ -3031,7 +3053,7 @@ func TestGeneralSettingsAPI(t *testing.T) {
 	in.SiteTag, in.RepoURL, in.DefaultPageSize, in.IconDataURL = "", "", 0, ""
 	rec = f.request("PUT", path, in)
 	in.IconMode = "preset"
-	if rec.Code != 200 || decodeBody[generalResponse](t, rec).Settings != in || get() != in {
+	if rec.Code != 200 || readSettings(rec) != in || get() != in {
 		t.Fatal("explicit zero, empty strings or fallback lost")
 	}
 	if _, err := f.st.DB().Exec(`UPDATE settings SET value_json='broken-private-data' WHERE key='general_settings'`); err != nil {
@@ -3083,7 +3105,7 @@ func TestGeneralSettingsRejectsInvalidRequests(t *testing.T) {
 	}
 	large := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(append([]byte{255, 216, 255}, make([]byte, 65537-3)...))
 	for key, invalid := range map[string][]any{
-		"unknown": {"private-marker"}, "site_name": {"  ", "\tbad", strings.Repeat("云", 41), true}, "site_tag": {"a\n", strings.Repeat("云", 17)},
+		"app_version": {"v9.9.9"}, "unknown": {"private-marker"}, "site_name": {"  ", "\tbad", strings.Repeat("云", 41), true}, "site_tag": {"a\n", strings.Repeat("云", 17)},
 		"icon_mode": {"none"}, "icon_preset": {"none"}, "icon_data_url": {large, "data:image/svg+xml;base64,AAAA", "data:image/png;base64,/9j/", "data:image/png;base64,====", "data:image/jpeg;base64,/9j/\n", "javascript:private-marker"},
 		"repo_url":          {"http://example.org", "https://private-marker@example.org", "https://localhost", "https://127.0.0.1", "https://10.0.0.2", "https://[::1]", "https://example.org:70000", "https://intranet"},
 		"default_page_size": {"all", "20", 1, 20.5, -1, 301, true}, "default_product_view": {"grid"},
@@ -3097,7 +3119,7 @@ func TestGeneralSettingsRejectsInvalidRequests(t *testing.T) {
 			delete(fields, key)
 		}
 	}
-	if got := decodeBody[generalResponse](t, f.request("GET", path, nil)).Settings; got != g {
+	if got := decodeBody[generalSettingsResponse](t, f.request("GET", path, nil)).Settings; got != g {
 		t.Fatal("invalid PUT changed saved values")
 	}
 	logs, _, err := f.st.ListSystemLogs(t.Context(), store.SystemLogFilter{Module: "system"})

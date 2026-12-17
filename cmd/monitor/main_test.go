@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -12,7 +14,34 @@ import (
 	"greencloud-monitor/internal/model"
 	"greencloud-monitor/internal/store"
 	"greencloud-monitor/internal/syslog"
+	"greencloud-monitor/internal/version"
 )
+
+func TestVersionCommand(t *testing.T) {
+	if arg := os.Getenv("MONITOR_TEST_VERSION_ARG"); arg != "" {
+		os.Args = []string{os.Args[0], arg}
+		main()
+		os.Exit(0)
+	}
+
+	for _, arg := range []string{"version", "--version", "-v"} {
+		t.Run(arg, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestVersionCommand$")
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "MONITOR_TEST_VERSION_ARG="+arg, "AUTH_ENABLED=true", "ADMIN_PASSWORD=", "DB_PATH=monitor.db")
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := version.String() + "\n"; string(out) != want {
+				t.Errorf("stdout = %q, want %q", out, want)
+			}
+			if _, err := os.Stat(filepath.Join(cmd.Dir, "monitor.db")); !os.IsNotExist(err) {
+				t.Errorf("expected no database file, stat error = %v", err)
+			}
+		})
+	}
+}
 
 func TestHealthcheckURL(t *testing.T) {
 	cases := []struct {

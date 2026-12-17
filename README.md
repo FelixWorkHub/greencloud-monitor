@@ -25,14 +25,36 @@
 
 ## 三步快速部署
 
-1. **准备配置**：复制 `.env.example` 为 `.env`，并填写 `ADMIN_PASSWORD`（`ADMIN_PASSWORD` 必填，否则 compose 会直接提示错误）：
+1. **准备配置**：复制 `.env.example` 为 `.env`，并填写 `ADMIN_PASSWORD`（`ADMIN_PASSWORD` 必填，为空时服务会拒绝启动，使用 Docker Compose 时也会直接提示错误）：
 
    ```bash
    cp .env.example .env
    # 编辑 .env，设置 ADMIN_PASSWORD=你的强密码
    ```
 
-2. **构建并启动**：
+2. **启动服务（二选一）**：
+
+   **方式一：直接拉取 GHCR 预构建镜像（推荐，支持 amd64 / arm64）**
+
+   ```bash
+   docker pull ghcr.io/felixworkhub/greencloud-monitor:latest
+
+   docker run -d \
+     --name greencloud-monitor \
+     --restart unless-stopped \
+     --env-file .env \
+     -p 127.0.0.1:8080:8080 \
+     -v monitor_data:/data \
+     --read-only \
+     --tmpfs /tmp:size=8m,mode=1777 \
+     --cap-drop ALL \
+     --security-opt no-new-privileges:true \
+     ghcr.io/felixworkhub/greencloud-monitor:latest
+   ```
+
+   需要固定版本时，可将 `:latest` 替换为具体版本标签（例如 `:1.4.0`），完整变更见 [更新日志](CHANGELOG.md)。
+
+   **方式二：本地构建并启动（Docker Compose）**
 
    ```bash
    docker compose up -d --build
@@ -40,12 +62,27 @@
 
 3. **访问看板**：浏览器打开 <http://127.0.0.1:8080>，使用 `.env` 中设置的 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 登录。随后进入「系统设置 → 发信设置（SMTP）」配置 SMTP 并点击「发送测试邮件」，回到看板勾选要监控的机型即可挂机。
 
-查看运行状态与日志：
+查看运行状态与日志（Docker Compose 部署）：
 
 ```bash
 docker compose ps
 docker compose logs -f monitor
 ```
+
+直接使用 `docker run` 部署时，可改用：
+
+```bash
+docker ps --filter name=greencloud-monitor
+docker logs -f greencloud-monitor
+```
+
+查看当前运行版本（构建时注入的版本号、提交与构建时间）：
+
+```bash
+docker exec greencloud-monitor /monitor version
+```
+
+完整版本变更记录请参阅 [更新日志（CHANGELOG.md）](./CHANGELOG.md)。
 
 ## 常用邮局配置说明
 

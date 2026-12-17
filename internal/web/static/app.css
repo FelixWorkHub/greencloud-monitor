@@ -251,6 +251,13 @@ a:hover {
   color: var(--ink-4);
 }
 
+.footer-version {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
 .noscript-warning {
   margin: 24px;
   padding: 12px 16px;

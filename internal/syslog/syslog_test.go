@@ -94,6 +94,19 @@ func TestNormalizeLegacyAndUntrusted(t *testing.T) {
 	}
 }
 
+func TestStartupVersionProjection(t *testing.T) {
+	detail := NormalizeDetailForAPI(`{"v":1,"event":"system.started","stage":"system","context":{"version":"v1.4.0","commit":"test123","build_date":"2026-12-17"}}`)
+	fields, _ := detail["context"].(map[string]any)
+	if len(fields) != 1 || fields["version"] != "v1.4.0" {
+		t.Fatalf("startup detail = %+v", detail)
+	}
+	for _, invalid := range []string{`null`, `123`, `"password=secret"`, `"https://example.org"`} {
+		if got := NormalizeDetailForAPI(`{"context":{"version":` + invalid + `}}`); got["context"] != nil {
+			t.Errorf("unsafe version in detail: %+v", got)
+		}
+	}
+}
+
 func TestWatchBatchDetailProjection(t *testing.T) {
 	for _, mode := range []string{"toggle", "overwrite"} {
 		raw := `{"v":1,"event":"watch.batch_updated","stage":"settings","context":{"mode":"` + mode + `","enabled":false,"total_count":2,"updated_count":2,"enqueued_immediate_count":0,"product_ids":[100,101],"password":"secret"}}`

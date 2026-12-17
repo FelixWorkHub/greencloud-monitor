@@ -7,10 +7,12 @@ import (
 	"greencloud-monitor/internal/model"
 	"greencloud-monitor/internal/store"
 	"greencloud-monitor/internal/syslog"
+	"greencloud-monitor/internal/version"
 )
 
-type generalResponse struct {
-	Settings model.GeneralSettings `json:"settings"`
+type generalSettingsResponse struct {
+	Settings   model.GeneralSettings `json:"settings"`
+	AppVersion string                `json:"app_version"`
 }
 
 func (s *Server) handleGetGeneral(w http.ResponseWriter, r *http.Request) {
@@ -19,7 +21,7 @@ func (s *Server) handleGetGeneral(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "cannot load general settings")
 		return
 	}
-	writeJSON(w, http.StatusOK, generalResponse{Settings: g})
+	writeJSON(w, http.StatusOK, generalSettingsResponse{Settings: g, AppVersion: version.Short()})
 }
 
 func (s *Server) handlePutGeneral(w http.ResponseWriter, r *http.Request) {
@@ -44,5 +46,5 @@ func (s *Server) handlePutGeneral(w http.ResponseWriter, r *http.Request) {
 	s.log.Info(r.Context(), model.LogModSystem, "已更新通用设置", syslog.BuildDetailV1(
 		"system.general_updated", "settings", "", "", "", map[string]any{},
 	))
-	writeJSON(w, http.StatusOK, generalResponse{Settings: g})
+	writeJSON(w, http.StatusOK, generalSettingsResponse{Settings: g, AppVersion: version.Short()})
 }

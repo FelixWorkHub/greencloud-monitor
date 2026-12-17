@@ -27,7 +27,12 @@ GreenCloud Monitor 定期读取公开的 WHMCS 商品列表，在库存达到用
 .
 ├── .dockerignore                  # Docker 构建上下文排除项
 ├── .env.example                   # 部署环境变量示例
+├── .github/
+│   └── workflows/
+│       ├── ci.yml                 # main 分支与 PR 质量门禁
+│       └── release.yml            # 标签发布、双架构镜像与 GitHub Release
 ├── .gitignore                     # 版本控制排除项
+├── CHANGELOG.md                   # 中文更新日志（Keep a Changelog）
 ├── Dockerfile                     # 静态编译与最小运行镜像
 ├── README.md                      # 部署、配置与使用说明
 ├── docker-compose.yml             # 服务、数据卷、资源限制与健康检查
@@ -98,6 +103,8 @@ GreenCloud Monitor 定期读取公开的 WHMCS 商品列表，在库存达到用
 │   ├── syslog/
 │   │   ├── syslog.go              # 诊断事件、脱敏、投影与持久化
 │   │   └── syslog_test.go         # 日志安全边界测试
+│   ├── version/
+│   │   └── version.go             # 编译期版本变量与格式化辅助
 │   └── web/
 │       ├── server.go              # 路由、认证、安全响应头与静态资源
 │       ├── api.go                 # REST 处理、请求校验和响应映射
@@ -432,3 +439,24 @@ SELECT status, COUNT(*) FROM notification_logs GROUP BY status;
 **新增通知渠道。** 先确定每条规则要发往哪些渠道，以及各自成功或失败的判据。当前 `notification_logs` 的去重键和投递器按单一邮件渠道设计。若同一事件要投递到多个渠道，建议在增量迁移中为每个渠道保存独立任务，把渠道纳入唯一键，确保一个渠道成功不会吞掉另一个渠道的重试。继续在快照事务内入队，在事务外完成网络交互。为新渠道单独定义超时、回执不明处理和凭据脱敏策略，并测试进程重启与重复回执。
 
 **演进数据结构。** 以 [store_test.go](../internal/store/store_test.go) 的升级、失败回滚和未来版本拒绝测试为起点，追加迁移并更新 `migrate` 的版本分支。保留已发布的历史 SQL，分别验证从空库初始化与从已有数据库升级，两条路径最终应得到相同的结构。
+
+### 6.4 版本注入、镜像元数据与自动发布
+
+[version.go](../internal/version/version.go) 导出三个由链接器在编译期写入的变量：`Version`（默认 `dev`）、`Commit`（默认 `none`）与 `BuildDate`（默认 `unknown`），并提供 `Short()` / `String()` 格式化。`/monitor version`（及 `--version`、`-v`）直接输出版本信息并退出，不加载配置或打开数据库。服务启动时，`system` 日志的 `DetailV1.context` 附带 `version` 字段。已鉴权的 `GET / PUT /api/v1/settings/general` 在顶层返回只读 `app_version`，前端页脚以纯文本等宽字体轻量展示；未鉴权的 `/healthz` 保持极简，不暴露版本、提交或构建时间。
+
+[容器构建](../Dockerfile) 接收 `APP_VERSION`、`APP_COMMIT`、`BUILD_DATE` 三个构建参数（默认 `dev` / `none` / `unknown`），在 `golang:1.26-alpine` 构建阶段通过 `-ldflags` 注入 `internal/version`，并在最终 `scratch` 阶段写入 `org.opencontainers.image.*` 标准 OCI Labels（标题、描述、版本、修订、创建时间与源码地址）。
+
+仓库的自动化流程分为两条：
+
+- [ci.yml](../.github/workflows/ci.yml)：在 `main` 分支 push 与 Pull Request 时以只读权限运行 `go vet ./...`、`go test -count=1 ./...` 与 `node --check internal/web/static/app.js`，同一分支的旧运行会被自动取消。
+- [release.yml](../.github/workflows/release.yml)：推送 `v*` 标签后，先执行与 CI 相同的质量门禁，再通过 Docker Buildx 构建并推送 `linux/amd64` 与 `linux/arm64` 双架构镜像到 `ghcr.io/felixworkhub/greencloud-monitor`（语义化版本标签、完整标签与稳定版 `latest`），随后编译双架构静态二进制归档与 `SHA256SUMS.txt`，从 [CHANGELOG.md](../CHANGELOG.md) 中按标签名提取对应章节（未找到时回退为简短说明）并追加 `Docker 镜像` 拉取指引，最后通过 `gh release create` 发布 GitHub Release。工作流中的标签名一律经环境变量传入脚本并加引号使用，不在 `run:` 中直接插值。
+
+发布新版本时，先在 [CHANGELOG.md](../CHANGELOG.md) 写入匹配的 `## [vX.Y.Z]` 章节并提交，再推送同名附注标签；本地构建镜像时可显式传入构建参数复现相同元数据：
+
+```sh
+docker build \
+  --build-arg APP_VERSION=v1.4.0 \
+  --build-arg APP_COMMIT="$(git rev-parse --short HEAD)" \
+  --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  -t greencloud-monitor:local .
+```

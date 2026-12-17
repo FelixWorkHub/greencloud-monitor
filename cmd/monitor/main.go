@@ -25,11 +25,16 @@ import (
 	"greencloud-monitor/internal/proxypool"
 	"greencloud-monitor/internal/store"
 	"greencloud-monitor/internal/syslog"
+	"greencloud-monitor/internal/version"
 	"greencloud-monitor/internal/watch"
 	"greencloud-monitor/internal/web"
 )
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "version" || os.Args[1] == "--version" || os.Args[1] == "-v") {
+		fmt.Println(version.String())
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		target := healthcheckURL(os.Getenv("LISTEN_ADDR"))
 		if err := runHealthcheck(target); err != nil {
@@ -197,11 +202,12 @@ func runServer() error {
 	sysLog.Info(ctx, model.LogModSystem, "监控服务已启动", syslog.BuildDetailV1(
 		"system.started", "system", "", "", "",
 		map[string]any{
+			"version":    version.Short(),
 			"enabled":    cfg.AuthEnabled,
 			"interval_s": cfg.DefaultIntervalSeconds,
 		},
 	))
-	slog.Info("monitor listening", "addr", cfg.ListenAddr, "db", cfg.DBPath, "auth_enabled", cfg.AuthEnabled, "tz", cfg.TZ)
+	slog.Info("monitor listening", "version", version.Short(), "addr", cfg.ListenAddr, "db", cfg.DBPath, "auth_enabled", cfg.AuthEnabled, "tz", cfg.TZ)
 
 	var runErr error
 	select {

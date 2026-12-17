@@ -232,7 +232,7 @@
     ico: 'image/x-icon'
   };
 
-  /* Forensic log dictionaries (UI-DESIGN-v2 Part 2 §2–§3) */
+  /* Forensic log dictionaries */
   var STAGE_LABELS = {
     complete: '完成',
     config: '配置解密',
@@ -863,6 +863,7 @@
     disconnectMessage: '',
     hasLoadedOnce: false,
     appStarted: false,
+    appVersion: '',
     view: 'products',
     settingsTab: 'general',
     historySubtab: 'events',
@@ -1002,6 +1003,8 @@
     dom.brandMark = document.querySelector('.brand-mark');
     dom.faviconLink = document.querySelector('link[rel="icon"]');
     dom.footerBrandName = $id('footer-brand-name');
+    dom.footerVersion = $id('footer-version');
+    dom.footerVersionSep = $id('footer-version-sep');
     dom.repoLink = $id('repo-link');
     dom.footerRepoLink = $id('footer-repo-link');
     dom.footerRepoSep = $id('footer-repo-sep');
@@ -2201,6 +2204,29 @@
     document.title = name + ' 库存监控';
   }
 
+  function normalizeAppVersion(raw) {
+    if (typeof raw !== 'string') return '';
+    var v = raw.trim();
+    if (v === '' || v.length > 64) return '';
+    if (/[\u0000-\u001f\u007f]/.test(v)) return '';
+    return v;
+  }
+
+  function renderFooterVersion() {
+    var v = state.appVersion || '';
+    var has = v !== '';
+    if (dom.footerVersion) {
+      dom.footerVersion.textContent = v;
+      dom.footerVersion.hidden = !has;
+    }
+    if (dom.footerVersionSep) dom.footerVersionSep.hidden = !has;
+  }
+
+  function applyAppVersion(raw) {
+    state.appVersion = normalizeAppVersion(raw);
+    renderFooterVersion();
+  }
+
   function updateRepoLinks(repoUrl) {
     var safe = safeHttpsUrl(repoUrl);
     if (dom.repoLink) {
@@ -2345,6 +2371,7 @@
     return api('/api/v1/settings/general').then(function (res) {
       if (seq !== gen.loadSeq || gen.saveSeq !== saveAtStart) return;
       var body = res.body || {};
+      applyAppVersion(body.app_version);
       var settings = cloneGeneralSettings(body.settings || body);
       var wasStarted = state.appStarted;
       gen.loaded = true;
@@ -2734,6 +2761,7 @@
     updateGeneralStatus();
     api('/api/v1/settings/general', { method: 'PUT', body: v.payload }).then(function (res) {
       var body = res.body || {};
+      applyAppVersion(body.app_version);
       var saved = cloneGeneralSettings(body.settings || v.payload);
       gen.saving = false;
       gen.loaded = true;
@@ -10064,6 +10092,7 @@
     syncFilterSelectValues();
     renderStatusPills();
     applyGeneralSettings(state.general.settings, { initial: true });
+    renderFooterVersion();
     fillGeneralForm(state.general.settings);
     syncEventFilterControls();
     updateGeneralStatus();
