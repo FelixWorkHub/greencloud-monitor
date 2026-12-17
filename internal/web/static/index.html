@@ -121,6 +121,7 @@
 
         <div class="panel list-panel">
           <div class="product-head product-grid" aria-hidden="true">
+            <div class="c-select"></div>
             <div class="c-watch">监控</div>
             <div class="c-product">机型与机房</div>
             <div class="c-specs">硬件与流量规格</div>
@@ -133,7 +134,7 @@
           <div id="product-empty" class="empty-state" hidden></div>
           <div id="pager-products" class="pager-host" hidden></div>
         </div>
-        <p class="list-footnote">点击任意行可展开完整规格、退款条款、监控规则与最近库存变动；抓取失败时不会将机型误判为售罄。</p>
+        <p class="list-footnote">点击行或卡片的空白区域可勾选机型（按住 Shift 可连选），点击「详情」查看完整规格、退款条款、监控规则与最近库存变动；抓取失败时不会将机型误判为售罄。</p>
       </section>
 
       <!-- ===== 变动与发信 ===== -->
@@ -453,6 +454,8 @@
       <a id="footer-repo-link" class="footer-link" target="_blank" rel="noopener noreferrer" hidden>开源仓库 ↗</a>
     </footer>
   </div>
+
+  <div id="batch-bar" class="batch-bar" role="region" aria-label="批量监控操作" hidden></div>
 
   <div id="modal-root" class="modal-backdrop" hidden></div>
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>

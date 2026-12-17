@@ -93,3 +93,22 @@ func TestNormalizeLegacyAndUntrusted(t *testing.T) {
 		t.Fatal(projection)
 	}
 }
+
+func TestWatchBatchDetailProjection(t *testing.T) {
+	for _, mode := range []string{"toggle", "overwrite"} {
+		raw := `{"v":1,"event":"watch.batch_updated","stage":"settings","context":{"mode":"` + mode + `","enabled":false,"total_count":2,"updated_count":2,"enqueued_immediate_count":0,"product_ids":[100,101],"password":"secret"}}`
+		detail := NormalizeDetailForAPI(raw)
+		fields, _ := detail["context"].(map[string]any)
+		if detail["event"] != "watch.batch_updated" || detail["stage"] != "settings" || len(fields) != 5 || fields["mode"] != mode || fields["enabled"] != false || fields["total_count"] != int64(2) || fields["updated_count"] != int64(2) || fields["enqueued_immediate_count"] != int64(0) {
+			t.Fatalf("batch detail: %+v", detail)
+		}
+	}
+	for _, raw := range []string{
+		`{"context":{"mode":"secret","enabled":"true","total_count":-1,"updated_count":1.5,"enqueued_immediate_count":"2"}}`,
+		`{"mode":null,"total_count":null,"updated_count":null,"enqueued_immediate_count":null}`,
+	} {
+		if detail := NormalizeDetailForAPI(raw); detail["context"] != nil {
+			t.Fatalf("unsafe batch fields: %+v", detail)
+		}
+	}
+}

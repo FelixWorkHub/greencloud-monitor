@@ -687,6 +687,83 @@ func (s *Server) handlePutWatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, putWatchResponse{Watch: watchDTOFromRule(rule), EnqueuedImmediate: enqueued})
 }
 
+type putWatchBatchRequest struct {
+	Mode            string  `json:"mode"`
+	ProductIDs      []int64 `json:"product_ids"`
+	Enabled         *bool   `json:"enabled"`
+	MinQty          *int    `json:"min_qty"`
+	NotifyCurrent   *bool   `json:"notify_current"`
+	NotifyIncrease  *bool   `json:"notify_increase"`
+	NotifySoldOut   *bool   `json:"notify_sold_out"`
+	NotifyUnmetered *bool   `json:"notify_unmetered"`
+	CooldownS       *int    `json:"cooldown_s"`
+}
+
+type batchWatchDTO struct {
+	ProductID int64    `json:"product_id"`
+	Watch     watchDTO `json:"watch"`
+}
+
+type putWatchBatchResponse struct {
+	UpdatedCount           int             `json:"updated_count"`
+	EnqueuedImmediateCount int             `json:"enqueued_immediate_count"`
+	Watches                []batchWatchDTO `json:"watches"`
+}
+
+func (s *Server) handlePutWatchBatch(w http.ResponseWriter, r *http.Request) {
+	var req putWatchBatchRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	if req.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "enabled is required")
+		return
+	}
+	in := watch.DirectWatchInput{Enabled: *req.Enabled}
+	if req.Mode == "overwrite" {
+		if req.MinQty == nil || req.CooldownS == nil || req.NotifyCurrent == nil || req.NotifyIncrease == nil ||
+			req.NotifySoldOut == nil || req.NotifyUnmetered == nil {
+			writeError(w, http.StatusBadRequest, "overwrite requires all watch settings")
+			return
+		}
+		in.MinQty, in.CooldownS = *req.MinQty, *req.CooldownS
+		in.NotifyCurrent, in.NotifyIncrease = *req.NotifyCurrent, *req.NotifyIncrease
+		in.NotifySoldOut, in.NotifyUnmetered = *req.NotifySoldOut, *req.NotifyUnmetered
+	}
+	if s.eng == nil {
+		writeError(w, http.StatusServiceUnavailable, "watch engine unavailable")
+		return
+	}
+	ctx := r.Context()
+	rules, enqueued, err := s.eng.BatchDirectWatches(ctx, req.ProductIDs, req.Mode, in)
+	if err != nil {
+		switch {
+		case errors.Is(err, watch.ErrInvalidWatchBatch):
+			writeError(w, http.StatusBadRequest, "invalid watch batch")
+		case errors.Is(err, watch.ErrWatchProductMissing):
+			writeError(w, http.StatusBadRequest, "product not found")
+		default:
+			writeError(w, http.StatusInternalServerError, "cannot save watch rules")
+		}
+		return
+	}
+	if s.log != nil {
+		s.log.Info(ctx, model.LogModWatch, "已批量更新监控规则", syslog.BuildDetailV1(
+			"watch.batch_updated", "settings", "", "", "", map[string]any{
+				"mode": req.Mode, "enabled": in.Enabled, "total_count": len(rules),
+				"updated_count": len(rules), "enqueued_immediate_count": enqueued,
+			}))
+	}
+	resp := putWatchBatchResponse{
+		UpdatedCount: len(rules), EnqueuedImmediateCount: enqueued, Watches: make([]batchWatchDTO, len(rules)),
+	}
+	for i, rule := range rules {
+		resp.Watches[i] = batchWatchDTO{ProductID: *rule.ProductID, Watch: watchDTOFromRule(rule)}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func rawJSONOrNull(raw string) json.RawMessage {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || !json.Valid([]byte(trimmed)) {

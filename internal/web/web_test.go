@@ -3294,3 +3294,174 @@ func TestListPageAndLegacyContracts(t *testing.T) {
 		}
 	}
 }
+
+const watchBatchPath = "/api/v1/watches/batch"
+
+func newBatchFixture(t *testing.T) *webFixture {
+	t.Helper()
+	f := newWebFixture(t, withoutFixture())
+	var res model.ParseResult
+	for _, id := range []string{"one", "two", "three", "four"} {
+		res.Products = append(res.Products, model.ParsedProduct{ExternalID: id, Name: id, StockState: model.StockStateInStock, Qty: new(5)})
+	}
+	if _, err := f.eng.ApplySnapshot(t.Context(), 1, &res, f.clock.Now().UnixMilli(), watch.SnapshotMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestWatchBatchPut(t *testing.T) {
+	f := newBatchFixture(t)
+	put := func(raw string, wantUpdated, wantEnqueued int) []batchWatchDTO {
+		t.Helper()
+		rec := f.request(http.MethodPut, watchBatchPath, raw)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("batch %d %s", rec.Code, rec.Body.String())
+		}
+		body := decodeBody[putWatchBatchResponse](t, rec)
+		if body.UpdatedCount != wantUpdated || len(body.Watches) != wantUpdated || body.EnqueuedImmediateCount != wantEnqueued {
+			t.Fatalf("batch response %+v", body)
+		}
+		for _, item := range body.Watches {
+			if item.Watch.RuleID <= 0 {
+				t.Fatalf("placeholder rule %+v", item)
+			}
+		}
+		return body.Watches
+	}
+	const overwrite = `{"mode":"overwrite","product_ids":[2,1,2],"enabled":true,"min_qty":3,"notify_current":true,"notify_increase":true,"notify_sold_out":true,"notify_unmetered":true,"cooldown_s":0}`
+	first := put(overwrite, 2, 2)
+	for i, id := range []int64{2, 1} {
+		want := watchDTO{RuleID: first[i].Watch.RuleID, Enabled: true, MinQty: 3, NotifyCurrent: true, NotifyIncrease: true, NotifySoldOut: true, NotifyUnmetered: true, CooldownS: 1800}
+		if first[i].ProductID != id || first[i].Watch != want {
+			t.Fatalf("overwrite item %d: %+v", i, first[i])
+		}
+	}
+	logs, _, err := f.st.ListSystemLogs(t.Context(), store.SystemLogFilter{Module: model.LogModWatch})
+	if err != nil || len(logs) != 1 || logs[0].Level != model.LogLevelInfo {
+		t.Fatalf("expected one watch INFO, got %+v err=%v", logs, err)
+	}
+	rec := f.request(http.MethodGet, "/api/v1/logs?module=watch", nil)
+	api := decodeBody[logsResponse](t, rec)
+	if rec.Code != http.StatusOK || len(api.Logs) != 1 || api.Logs[0].ID != logs[0].ID {
+		t.Fatalf("logs API: %s", rec.Body.String())
+	}
+	for _, raw := range []string{logs[0].DetailJSON, string(api.Logs[0].Detail)} {
+		var detail struct {
+			V            int
+			Event, Stage string
+			Context      map[string]any
+		}
+		if err := json.Unmarshal([]byte(raw), &detail); err != nil {
+			t.Fatal(err)
+		}
+		c := detail.Context
+		if detail.V != 1 || detail.Event != "watch.batch_updated" || detail.Stage != "settings" || len(c) != 5 || c["mode"] != "overwrite" || c["enabled"] != true || c["total_count"] != 2.0 || c["updated_count"] != 2.0 || c["enqueued_immediate_count"] != 2.0 {
+			t.Fatalf("batch audit detail: %s", raw)
+		}
+	}
+	retry := put(overwrite, 2, 0)
+	if retry[0] != first[0] || retry[1] != first[1] {
+		t.Fatalf("retry changed rules: %+v", retry)
+	}
+	// Explicit false and zero are valid for a disabled overwrite. Toggle must
+	// preserve the custom values and ignore any decodable settings in its body.
+	custom := put(`{"mode":"overwrite","product_ids":[1],"enabled":false,"min_qty":9,"notify_current":false,"notify_increase":false,"notify_sold_out":true,"notify_unmetered":true,"cooldown_s":0}`, 1, 0)
+	want := watchDTO{RuleID: first[1].Watch.RuleID, MinQty: 9, NotifySoldOut: true, NotifyUnmetered: true}
+	if custom[0].Watch != want {
+		t.Fatalf("disabled overwrite: %+v", custom)
+	}
+	off := put(`{"mode":"toggle","product_ids":[2,3],"enabled":false,"min_qty":-2,"notify_current":false,"cooldown_s":-1}`, 2, 0)
+	first[0].Watch.Enabled = false
+	def := defaultWatchDTO()
+	def.RuleID = off[1].Watch.RuleID
+	if off[0] != first[0] || off[1] != (batchWatchDTO{ProductID: 3, Watch: def}) {
+		t.Fatalf("toggle off: %+v", off)
+	}
+	on := put(`{"mode":"toggle","product_ids":[1,4,2],"enabled":true,"notify_current":true,"min_qty":1,"cooldown_s":5}`, 3, 1)
+	want.Enabled = true
+	def.Enabled = true
+	def.RuleID = on[1].Watch.RuleID
+	first[0].Watch.Enabled = true
+	if on[0] != (batchWatchDTO{ProductID: 1, Watch: want}) || on[1] != (batchWatchDTO{ProductID: 4, Watch: def}) || on[2] != first[0] {
+		t.Fatalf("toggle on: %+v", on)
+	}
+}
+
+func TestWatchBatchValidationAndAtomicity(t *testing.T) {
+	f := newBatchFixture(t)
+	checkError := func(body any, status int) {
+		t.Helper()
+		rec := f.request(http.MethodPut, watchBatchPath, body)
+		if rec.Code != status || decodeBody[map[string]string](t, rec)["error"] == "" {
+			t.Fatalf("batch %.200v: got %d %s, want %d", body, rec.Code, rec.Body.String(), status)
+		}
+	}
+	const toggle = `{"mode":"toggle","product_ids":[1,2],"enabled":true}`
+	for _, raw := range []string{"", `null`, `[]`, `{}`, toggle + ` {}`, toggle + ` null`, toggle + ` trailing`,
+		`{"product_ids":[1],"enabled":false}`, `{"mode":"toggle","enabled":true}`, `{"mode":"toggle","product_ids":[1]}`,
+		strings.Replace(toggle, `toggle`, `partial`, 1), strings.Replace(toggle, `true`, `null`, 1), strings.Replace(toggle, `true`, `1`, 1),
+		strings.Replace(toggle, `}`, `,"rule_id":1}`, 1), strings.Replace(toggle, `}`, `,"acknowledge_identity":false}`, 1),
+		strings.Replace(toggle, `}`, `,"min_qty":"2"}`, 1), strings.Replace(toggle, `}`, `,"unknown":null}`, 1),
+	} {
+		checkError(raw, http.StatusBadRequest)
+	}
+	for _, ids := range []string{`null`, `[]`, `[1,0]`, `[-1]`, `[null]`, `["1"]`, `[1.5]`, `[9223372036854775808]`, `[2,1,99999]`, `[` + strings.Repeat("1,", 200) + `1]`} {
+		checkError(strings.Replace(toggle, `[1,2]`, ids, 1), http.StatusBadRequest)
+	}
+	overwrite := map[string]any{"mode": "overwrite", "enabled": false, "product_ids": []int64{1, 2}, "min_qty": 1, "notify_current": false, "notify_increase": false, "notify_sold_out": false, "notify_unmetered": false, "cooldown_s": 0}
+	for _, field := range []string{"enabled", "min_qty", "notify_current", "notify_increase", "notify_sold_out", "notify_unmetered", "cooldown_s"} {
+		original := overwrite[field]
+		delete(overwrite, field)
+		checkError(overwrite, http.StatusBadRequest)
+		overwrite[field] = nil
+		checkError(overwrite, http.StatusBadRequest)
+		overwrite[field] = original
+	}
+	overwrite["min_qty"] = 0
+	checkError(overwrite, http.StatusBadRequest)
+	overwrite["min_qty"], overwrite["cooldown_s"] = 1, -1
+	checkError(overwrite, http.StatusBadRequest)
+	checkError(toggle+strings.Repeat(" ", 1<<20), http.StatusRequestEntityTooLarge)
+	f.handler = NewHandler(f.st, nil, nil, nil, f.cfg)
+	checkError(toggle, http.StatusServiceUnavailable)
+	f.handler = NewHandler(f.st, f.eng, nil, nil, f.cfg)
+	_, err := f.st.DB().Exec(`CREATE TEMP TRIGGER reject_second BEFORE INSERT ON watch_rules WHEN NEW.product_id=2 BEGIN SELECT RAISE(ABORT, 'forced failure'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A missing ID must be rejected before even trying the first insert.
+	checkError(`{"mode":"toggle","product_ids":[2,99999],"enabled":true}`, http.StatusBadRequest)
+	checkError(toggle, http.StatusInternalServerError)
+	var n int
+	err = f.st.DB().QueryRow(`SELECT (SELECT count(*) FROM watch_rules)+(SELECT count(*) FROM rule_state)+(SELECT count(*) FROM notification_logs)+(SELECT count(*) FROM system_logs WHERE module='watch')`).Scan(&n)
+	if err != nil || n != 0 {
+		t.Fatalf("rejected batch left %d rows: %v", n, err)
+	}
+	rec := f.request(http.MethodPut, watchBatchPath, strings.Replace(toggle, `[1,2]`, `[`+strings.Repeat("1,", 199)+`1]`, 1))
+	if rec.Code != http.StatusOK || decodeBody[putWatchBatchResponse](t, rec).UpdatedCount != 1 {
+		t.Fatalf("raw 200: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestWatchBatchSecurity(t *testing.T) {
+	f := newBatchFixture(t)
+	check := func(want int, opts ...reqOption) {
+		t.Helper()
+		rec := f.request(http.MethodPut, watchBatchPath, `{"mode":"toggle","product_ids":[1],"enabled":true}`, opts...)
+		if rec.Code != want {
+			t.Fatalf("batch auth: got %d want %d (%s)", rec.Code, want, rec.Body.String())
+		}
+	}
+	check(http.StatusUnauthorized, withoutAuth)
+	check(http.StatusForbidden, withoutOrigin)
+	check(http.StatusForbidden, withHeader("Origin", "https://example.org"))
+	check(http.StatusForbidden, withoutOrigin, withHeader("Referer", "https://example.org/"))
+	check(http.StatusForbidden, withHeader("Sec-Fetch-Site", "cross-site"))
+	check(http.StatusOK, withoutOrigin, withHeader("Referer", "http://monitor.local/"))
+	for range authMaxFailures - 1 {
+		check(http.StatusUnauthorized, withBasicAuth("admin", "wrong"))
+	}
+	check(http.StatusTooManyRequests, withBasicAuth("admin", "wrong"))
+	check(http.StatusTooManyRequests)
+}

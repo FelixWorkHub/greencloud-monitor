@@ -21,6 +21,9 @@
   var RUN_POLL_SLOW_MS = 5000;
   var LOG_AUTOREFRESH_MS = 5000;
   var BATCH_TIMEOUT_MS = 60000;
+  var BATCH_WATCH_MAX = 200;
+  var DATA_CENTERS_URL = 'https://green.cloud/data-centers.php';
+  var DATA_CENTERS_TITLE = '打开 GreenCloud 官方数据中心与测速 IP';
 
   var HEALTH_LABELS = {
     healthy: '正常',
@@ -349,7 +352,7 @@
     'route', 'proxy_id', 'proxy', 'exit_ip', 'exit_location', 'geo_status', 'geo_elapsed_ms', 'remote_ip', 'dial_ms', 'elapsed_ms', 'http_status',
     'parsed_count', 'in_stock_count', 'out_of_stock_count', 'unmetered_count', 'unknown_count', 'next_due_at', 'not_before', 'next_retry_at', 'reason',
     'product_id', 'external_id', 'product_name', 'location', 'price_raw', 'price_minor', 'currency', 'cycle', 'event_id', 'revision', 'prev_state', 'curr_state', 'prev_qty', 'curr_qty', 'qty', 'stock_state',
-    'rule_id', 'matched_count', 'triggered_count', 'enqueued_count', 'notification_id', 'status', 'enabled', 'interval_s', 'min_qty', 'cooldown_s', 'smtp_use_proxy', 'notify_current', 'notify_sold_out', 'notify_increase', 'notify_unmetered',
+    'rule_id', 'matched_count', 'triggered_count', 'enqueued_count', 'notification_id', 'status', 'enabled', 'mode', 'total_count', 'updated_count', 'enqueued_immediate_count', 'interval_s', 'min_qty', 'cooldown_s', 'smtp_use_proxy', 'notify_current', 'notify_sold_out', 'notify_increase', 'notify_unmetered',
     'total', 'ok_count', 'fail_count', 'incomplete_count', 'unsaved_count', 'geo_ok_count', 'geo_unavailable_count'
   ];
 
@@ -368,7 +371,8 @@
     curr_state: '变动后状态', prev_qty: '变动前余量', curr_qty: '变动后余量', qty: '库存',
     stock_state: '库存状态', rule_id: '规则编号', matched_count: '匹配规则数',
     triggered_count: '已触发规则数', enqueued_count: '入队数', notification_id: '通知编号',
-    status: '投递状态', enabled: '已启用', interval_s: '采集间隔', min_qty: '最低余量',
+    status: '投递状态', enabled: '已启用', mode: '模式', total_count: '目标数',
+    updated_count: '更新数', enqueued_immediate_count: '即时入队数', interval_s: '采集间隔', min_qty: '最低余量',
     cooldown_s: '提醒冷却', smtp_use_proxy: '发信走代理', notify_current: '当前有货提醒',
     notify_sold_out: '售罄提醒', notify_increase: '增量提醒', notify_unmetered: '未标余量提醒',
     total: '总条数', ok_count: '连通', fail_count: '未成功', incomplete_count: '未完成',
@@ -777,6 +781,24 @@
     return el.apply(null, ['a', { 'class': className, href: safe, target: '_blank', rel: 'noopener noreferrer' }].concat(children));
   }
 
+  function buildDataCentersLink(className, iconName) {
+    var link = externalAnchor(DATA_CENTERS_URL, className, '数据中心 ↗', iconName || null);
+    if (!link) return null;
+    link.title = DATA_CENTERS_TITLE;
+    link.addEventListener('click', function (ev) { ev.stopPropagation(); });
+    return link;
+  }
+
+  function mountDataCentersMetaLink() {
+    if (!dom.productViewToggle || !dom.productViewToggle.parentNode) return;
+    if ($id('data-centers-link')) return;
+    var link = buildDataCentersLink('btn btn-ghost btn-sm dc-link dc-link-meta', 'pin');
+    if (!link) return;
+    link.id = 'data-centers-link';
+    link.setAttribute('data-focus-key', 'data-centers-meta');
+    dom.productViewToggle.parentNode.insertBefore(link, dom.productViewToggle);
+  }
+
   function mountIcons() {
     $all('[data-icon]').forEach(function (holder) {
       if (holder.querySelector('svg')) return;
@@ -869,6 +891,14 @@
     rowSigs: {},
     rowNodes: {},
     lastListKey: '',
+    selectedIds: new Set(),
+    selectAnchorId: null,
+    selectPageSig: '',
+    currentPageItems: [],
+    batchSubmitting: false,
+    batchModal: { open: false, sync: null, busy: false },
+    watchMutationEpoch: 0,
+    watchOverrides: {},
     polling: false,
     pollTimer: null,
     pollFailures: 0,
@@ -1085,6 +1115,8 @@
     dom.generalFormError = $id('general-form-error');
     dom.generalSaveNote = $id('general-save-note');
     dom.btnGeneralSave = $id('btn-general-save');
+    dom.batchBar = $id('batch-bar');
+    dom.filterMetaRight = document.querySelector('#view-products .filter-meta-right');
     dom.modalRoot = $id('modal-root');
     dom.toastContainer = $id('toast-container');
   }
@@ -1445,6 +1477,7 @@
     state.modal.open = true;
     state.modal.triggerEl = (opts && opts.triggerEl) || document.activeElement;
     state.modal.dirtyCheck = (opts && opts.dirtyCheck) || null;
+    state.modal.onClose = (opts && opts.onClose) || null;
     root.replaceChildren();
     var dialog = el('div', {
       'class': 'modal-dialog' + ((opts && opts.narrow) ? ' is-narrow' : '') + ((opts && opts.proxyModal) ? ' is-proxy-modal' : ''),
@@ -1465,6 +1498,7 @@
   function closeModal(force) {
     var root = dom.modalRoot;
     if (!root || !state.modal.open) return;
+    if (!force && state.batchModal.open && state.batchModal.busy) return;
     if (!force && typeof state.modal.dirtyCheck === 'function' && state.modal.dirtyCheck()) {
       openConfirm({
         title: '放弃未保存的修改？',
@@ -1485,6 +1519,9 @@
     state.proxyModal.open = false;
     state.proxyModal.editingId = null;
     state.proxyModal.testing = false;
+    state.batchModal.open = false;
+    state.batchModal.sync = null;
+    state.batchModal.busy = false;
     root.hidden = true;
     root.replaceChildren();
     if (typeof onClose === 'function') {
@@ -1551,7 +1588,7 @@
       out_of_stock: typeof s.out_of_stock === 'number' ? s.out_of_stock : countState('out_of_stock'),
       unmetered: typeof s.unmetered === 'number' ? s.unmetered : countState('unmetered'),
       unknown: typeof s.unknown === 'number' ? s.unknown : countState('unknown'),
-      watched: typeof s.watched === 'number' ? s.watched : watched,
+      watched: watched,
       watchedInStock: watchedInStock,
       watchedOther: watchedOther
     };
@@ -1595,6 +1632,7 @@
   function fetchProducts() {
     if (state.polling) return Promise.resolve();
     state.polling = true;
+    var startedEpoch = state.watchMutationEpoch;
     var headers = { 'Accept': 'application/json' };
     if (state.etag) headers['If-None-Match'] = state.etag;
 
@@ -1643,6 +1681,13 @@
       return res.json().then(function (data) {
         state.pollFailures = 0;
         state.etag = etag || null;
+        if (data && typeof data === 'object') {
+          if (startedEpoch !== state.watchMutationEpoch) {
+            data = mergeWatchOverridesIntoSnapshot(data);
+          } else {
+            state.watchOverrides = {};
+          }
+        }
         applyData(data);
       }, function () {
         state.pollFailures++;
@@ -1693,8 +1738,49 @@
     state.hasLoadedOnce = true;
     state.connected = true;
     state.disconnectMessage = '';
+    if (Array.isArray(data.products)) pruneSelectedIds(data.products);
     pruneDetailCache();
     renderAll();
+    if (state.batchModal.open && typeof state.batchModal.sync === 'function') {
+      try { state.batchModal.sync(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function mergeWatchOverridesIntoSnapshot(data) {
+    if (!data || !Array.isArray(data.products)) return data;
+    for (var i = 0; i < data.products.length; i++) {
+      var p = data.products[i];
+      if (!p) continue;
+      var ov = state.watchOverrides[Number(p.id)];
+      if (ov) p.watch = Object.assign({}, ov);
+    }
+    return data;
+  }
+
+  function pruneSelectedIds(products) {
+    if (!Array.isArray(products)) return false;
+    var live = {};
+    for (var i = 0; i < products.length; i++) {
+      var p = products[i];
+      if (p && p.id !== null && p.id !== undefined) live[Number(p.id)] = true;
+    }
+    var removed = [];
+    state.selectedIds.forEach(function (id) {
+      if (!live[Number(id)]) removed.push(id);
+    });
+    for (var j = 0; j < removed.length; j++) state.selectedIds.delete(removed[j]);
+    if (state.selectAnchorId !== null && !live[Number(state.selectAnchorId)]) state.selectAnchorId = null;
+    return removed.length > 0;
+  }
+
+  function recordWatchOverrides(map) {
+    if (!map) return;
+    var keys = Object.keys(map);
+    if (!keys.length) return;
+    state.watchMutationEpoch += 1;
+    for (var i = 0; i < keys.length; i++) {
+      state.watchOverrides[keys[i]] = Object.assign({}, map[keys[i]]);
+    }
   }
 
   function pruneDetailCache() {
@@ -3517,6 +3603,619 @@
       dom.syncNote.textContent = '';
       dom.syncNote.classList.remove('is-error');
     }
+    dom.syncNote.title = dom.syncNote.textContent || '';
+  }
+
+  /* ------------------------------------------------------------------------
+   * M8 — Cross-page selection, floating batch bar & batch watch config
+   * ---------------------------------------------------------------------- */
+
+  function buildSelectControl(p, context) {
+    var id = Number(p.id);
+    var selected = state.selectedIds.has(id);
+    var pidText = (p.external_id !== null && p.external_id !== undefined && String(p.external_id) !== '') ? String(p.external_id) : String(p.id);
+    var name = p.name || '未命名机型';
+    var input = el('input', {
+      type: 'checkbox',
+      'class': 'product-select-input',
+      'aria-label': '选择 ' + name + '（PID ' + pidText + '）',
+      'data-focus-key': 'select-' + p.id
+    });
+    input.checked = selected;
+    var label = el('label', {
+      'class': 'select-box' + (context === 'card' ? ' card-select-box' : ' row-select-box'),
+      title: selected ? '取消选择' : '选择该机型'
+    }, input);
+    input.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      if (ev.shiftKey) {
+        ev.preventDefault();
+        shiftSelectProduct(p);
+      }
+    });
+    input.addEventListener('change', function () {
+      setProductSelected(p, input.checked);
+    });
+    label.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      if (ev.shiftKey) {
+        ev.preventDefault();
+        shiftSelectProduct(p);
+      }
+    });
+    return label;
+  }
+
+  function applySelectionToNode(node, p) {
+    if (!node) return;
+    var id = Number(p.id);
+    var sel = state.selectedIds.has(id);
+    node.classList.toggle('is-selected', sel);
+    var cb = node.querySelector('.product-select-input');
+    if (cb) cb.checked = sel;
+    var box = node.querySelector('.select-box');
+    if (box) box.title = sel ? '取消选择' : '选择该机型';
+  }
+
+  function syncSelectionUI() {
+    var nodes = state.rowNodes || {};
+    Object.keys(nodes).forEach(function (idKey) {
+      var node = nodes[idKey];
+      if (!node) return;
+      var id = Number(idKey);
+      var product = findProduct(id);
+      if (product) {
+        applySelectionToNode(node, product);
+        state.rowSigs[idKey] = rowSignature(product);
+      } else {
+        node.classList.toggle('is-selected', state.selectedIds.has(id));
+        var cb = node.querySelector('.product-select-input');
+        if (cb) cb.checked = state.selectedIds.has(id);
+      }
+    });
+    updateBatchBar();
+  }
+
+  function setProductSelected(p, checked) {
+    var id = Number(p.id);
+    if (!isFinite(id)) return;
+    if (checked) state.selectedIds.add(id);
+    else state.selectedIds.delete(id);
+    state.selectAnchorId = id;
+    syncSelectionUI();
+  }
+
+  function normalSelectClick(p) {
+    var id = Number(p.id);
+    if (!isFinite(id)) return;
+    if (state.selectedIds.has(id)) state.selectedIds.delete(id);
+    else state.selectedIds.add(id);
+    state.selectAnchorId = id;
+    syncSelectionUI();
+  }
+
+  function shiftSelectProduct(p) {
+    var items = state.currentPageItems || [];
+    var anchor = state.selectAnchorId;
+    var anchorIdx = -1;
+    var targetIdx = -1;
+    var targetId = Number(p.id);
+    for (var i = 0; i < items.length; i++) {
+      var pid = Number(items[i].id);
+      if (anchor !== null && anchor !== undefined && pid === Number(anchor)) anchorIdx = i;
+      if (pid === targetId) targetIdx = i;
+    }
+    if (anchorIdx === -1 || targetIdx === -1) {
+      normalSelectClick(p);
+      return;
+    }
+    var start = Math.min(anchorIdx, targetIdx);
+    var end = Math.max(anchorIdx, targetIdx);
+    for (var j = start; j <= end; j++) {
+      state.selectedIds.add(Number(items[j].id));
+    }
+    syncSelectionUI();
+  }
+
+  function selectAllPage() {
+    var items = state.currentPageItems || [];
+    if (!items.length) return;
+    for (var i = 0; i < items.length; i++) state.selectedIds.add(Number(items[i].id));
+    syncSelectionUI();
+  }
+
+  function selectAllFiltered() {
+    var filtered = getFilteredProducts();
+    if (!filtered.length) return;
+    for (var i = 0; i < filtered.length; i++) state.selectedIds.add(Number(filtered[i].id));
+    syncSelectionUI();
+  }
+
+  function collectSelectedIds() {
+    var ids = [];
+    state.selectedIds.forEach(function (id) {
+      var n = Number(id);
+      if (isFinite(n)) ids.push(n);
+    });
+    return ids;
+  }
+
+  function computeOffViewCount() {
+    var pageItems = state.currentPageItems || [];
+    var seen = {};
+    var onPage = 0;
+    for (var i = 0; i < pageItems.length; i++) {
+      var pid = Number(pageItems[i].id);
+      if (!seen[pid] && state.selectedIds.has(pid)) {
+        seen[pid] = true;
+        onPage++;
+      }
+    }
+    return Math.max(0, state.selectedIds.size - onPage);
+  }
+
+  function removeSubmittedSelection(ids) {
+    for (var i = 0; i < ids.length; i++) state.selectedIds.delete(Number(ids[i]));
+    if (!state.selectedIds.size) state.selectAnchorId = null;
+  }
+
+  function applyBatchWatches(watches) {
+    if (!Array.isArray(watches)) return;
+    var overrides = {};
+    for (var i = 0; i < watches.length; i++) {
+      var item = watches[i];
+      if (!item || item.product_id === null || item.product_id === undefined) continue;
+      if (!item.watch || typeof item.watch !== 'object') continue;
+      var id = Number(item.product_id);
+      if (!isFinite(id)) continue;
+      var watchCopy = Object.assign({}, item.watch);
+      var product = findProduct(id);
+      if (product) product.watch = Object.assign({}, watchCopy);
+      overrides[id] = watchCopy;
+    }
+    recordWatchOverrides(overrides);
+  }
+
+  function restoreFocusAfterBatch() {
+    if (state.view !== 'products') return;
+    var target = null;
+    if (dom.productList) {
+      var controls = dom.productList.querySelectorAll('button:not([disabled]), a[href], input:not([disabled])');
+      for (var i = 0; i < controls.length; i++) {
+        if (controls[i].offsetParent !== null) { target = controls[i]; break; }
+      }
+    }
+    if (!target) {
+      target = dom.filterQ || dom.btnClearFilters || (dom.statusPills && dom.statusPills.querySelector('button:not([disabled])'));
+    }
+    if (target && typeof target.focus === 'function') {
+      try { target.focus(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function clearSelectionFromBar() {
+    var hadFocus = !!(dom.batchBar && dom.batchBar.contains(document.activeElement));
+    state.selectedIds.clear();
+    state.selectAnchorId = null;
+    syncSelectionUI();
+    if (hadFocus) restoreFocusAfterBatch();
+  }
+
+  function updateBatchBarSpacer() {
+    var bar = dom.batchBar;
+    if (!bar || bar.hidden) {
+      document.documentElement.style.removeProperty('--batch-bar-space');
+      return;
+    }
+    var rect = bar.getBoundingClientRect();
+    if (!rect.height) return;
+    var gap = Math.max(0, window.innerHeight - rect.bottom);
+    var space = Math.ceil(rect.height + gap + 12);
+    document.documentElement.style.setProperty('--batch-bar-space', space + 'px');
+  }
+
+  function updateBatchBar() {
+    var bar = dom.batchBar;
+    if (!bar) return;
+    var n = state.selectedIds.size;
+    var show = state.view === 'products' && n > 0;
+    if (!show) {
+      if (!bar.hidden) {
+        bar.hidden = true;
+        bar.removeAttribute('aria-busy');
+        bar.replaceChildren();
+      }
+      document.body.classList.remove('has-batch-bar');
+      document.documentElement.style.removeProperty('--batch-bar-space');
+      return;
+    }
+    var focusKey = null;
+    var active = document.activeElement;
+    if (active && bar.contains(active) && typeof active.getAttribute === 'function') {
+      focusKey = active.getAttribute('data-focus-key');
+    }
+    var pageItems = state.currentPageItems || [];
+    var offView = computeOffViewCount();
+    var filteredCount = getFilteredProducts().length;
+    var overLimit = n > BATCH_WATCH_MAX;
+    var busy = !!state.batchSubmitting;
+
+    var countBox = el('div', { 'class': 'batch-count', 'aria-live': 'polite', 'aria-atomic': 'true' },
+      el('div', { 'class': 'batch-count-main mono', text: '已选 ' + n + ' 台' }),
+      offView > 0 ? el('div', { 'class': 'batch-count-sub', text: '含非当前页 ' + offView + ' 台' }) : null,
+      overLimit ? el('div', { 'class': 'batch-count-warn', role: 'alert', text: '每次最多配置 200 台，请减少选择' }) : null
+    );
+    var helpers = el('div', { 'class': 'batch-helpers' },
+      el('button', {
+        type: 'button', 'class': 'batch-helper-btn', text: '全选本页',
+        disabled: busy || pageItems.length === 0,
+        'data-focus-key': 'batch-select-page',
+        onclick: selectAllPage
+      }),
+      el('button', {
+        type: 'button', 'class': 'batch-helper-btn', text: '全选筛选结果 (' + filteredCount + ')',
+        disabled: busy || filteredCount === 0,
+        'data-focus-key': 'batch-select-filtered',
+        onclick: selectAllFiltered
+      }),
+      el('button', {
+        type: 'button', 'class': 'batch-helper-btn batch-helper-clear', text: '清空',
+        disabled: busy,
+        'data-focus-key': 'batch-clear',
+        onclick: clearSelectionFromBar
+      })
+    );
+    var actions = el('div', { 'class': 'batch-actions' },
+      el('button', {
+        type: 'button', 'class': 'batch-action-btn batch-action-secondary', text: '一键开启',
+        disabled: busy || overLimit,
+        'aria-busy': busy ? 'true' : 'false',
+        'data-focus-key': 'batch-enable',
+        onclick: function () { submitBatchToggle(true); }
+      }),
+      el('button', {
+        type: 'button', 'class': 'batch-action-btn batch-action-secondary', text: '一键停用',
+        disabled: busy || overLimit,
+        'aria-busy': busy ? 'true' : 'false',
+        'data-focus-key': 'batch-disable',
+        onclick: function () { submitBatchToggle(false); }
+      }),
+      el('button', {
+        type: 'button', 'class': 'batch-action-btn batch-action-primary', text: '统一配置监控',
+        disabled: busy || overLimit,
+        'aria-busy': busy ? 'true' : 'false',
+        'data-focus-key': 'batch-config',
+        onclick: function (ev) { openBatchModal(ev.currentTarget); }
+      })
+    );
+
+    bar.hidden = false;
+    bar.setAttribute('aria-busy', busy ? 'true' : 'false');
+    bar.replaceChildren(
+      el('div', { 'class': 'batch-bar-left' }, countBox, helpers),
+      actions
+    );
+    document.body.classList.add('has-batch-bar');
+    updateBatchBarSpacer();
+    if (focusKey) {
+      var target = bar.querySelector('[data-focus-key="' + focusKey + '"]');
+      if (target && !target.disabled && typeof target.focus === 'function') {
+        try { target.focus(); } catch (e) { /* ignore */ }
+      }
+    }
+  }
+
+  function submitBatchToggle(enabled) {
+    if (state.batchSubmitting) return;
+    if (state.modal.open) return;
+    var ids = collectSelectedIds();
+    if (!ids.length) return;
+    if (ids.length > BATCH_WATCH_MAX) {
+      toast('每次最多配置 200 台，请减少选择', 'warning');
+      return;
+    }
+    state.batchSubmitting = true;
+    updateBatchBar();
+    var payload = { mode: 'toggle', product_ids: ids, enabled: !!enabled };
+    api('/api/v1/watches/batch', { method: 'PUT', body: payload, timeoutMs: 30000 }).then(function (res) {
+      var body = res.body || {};
+      state.batchSubmitting = false;
+      applyBatchWatches(body.watches);
+      removeSubmittedSelection(ids);
+      renderAll();
+      var updated = (typeof body.updated_count === 'number' && isFinite(body.updated_count)) ? body.updated_count : (Array.isArray(body.watches) ? body.watches.length : ids.length);
+      var enq = (typeof body.enqueued_immediate_count === 'number' && isFinite(body.enqueued_immediate_count)) ? body.enqueued_immediate_count : 0;
+      toast('已更新 ' + updated + ' 台，已加入即时通知队列 ' + enq + ' 条', 'success');
+      if (!state.selectedIds.size) restoreFocusAfterBatch();
+    }, function (err) {
+      state.batchSubmitting = false;
+      updateBatchBar();
+      toast((err && err.message) || '批量更新监控失败，请重试', 'error');
+    });
+  }
+
+  function openBatchModal(triggerEl) {
+    if (state.batchSubmitting) return;
+    var initialIds = collectSelectedIds();
+    if (!initialIds.length) return;
+    if (initialIds.length > BATCH_WATCH_MAX) {
+      toast('每次最多配置 200 台，请减少选择', 'warning');
+      return;
+    }
+    var dirty = false;
+    var submitting = false;
+    function selectionSig() {
+      return collectSelectedIds().sort(function (a, b) { return a - b; }).join(',');
+    }
+    var lastSig = selectionSig();
+
+    openModal(function (dialog) {
+      var summaryEl = el('div', { 'class': 'modal-sub' });
+      function summaryText() {
+        var n = state.selectedIds.size;
+        var off = computeOffViewCount();
+        return '将覆盖已选 ' + n + ' 台的全部监控设置' + (off > 0 ? '（含非当前页 ' + off + ' 台）' : '');
+      }
+      summaryEl.textContent = summaryText();
+      var head = el('div', { 'class': 'modal-head' },
+        el('div', null,
+          el('div', { 'class': 'modal-title', text: '统一配置监控' }),
+          summaryEl
+        ),
+        el('button', { type: 'button', 'class': 'modal-close', 'aria-label': '关闭', text: '×', onclick: function () { closeModal(); } })
+      );
+
+      var enabledInput = el('input', { type: 'checkbox', id: 'bm-enabled' });
+      enabledInput.checked = true;
+      var enabledRow = el('label', { 'class': 'check-row' },
+        enabledInput,
+        el('span', null,
+          el('strong', { text: '启用监控' }),
+          el('small', { text: '统一开启或停用所选机型的监控规则' })
+        )
+      );
+
+      var minQtyInput = el('input', {
+        type: 'number', id: 'bm-min-qty', 'class': 'input', min: '1', step: '1', inputmode: 'numeric',
+        'aria-describedby': 'bm-min-qty-hint bm-min-qty-error'
+      });
+      minQtyInput.value = '1';
+      var minQtyError = el('div', { 'class': 'field-error', id: 'bm-min-qty-error', role: 'alert', hidden: true });
+
+      var cooldownInput = el('input', {
+        type: 'number', id: 'bm-cooldown', 'class': 'input', min: '0', step: '30', inputmode: 'numeric',
+        'aria-describedby': 'bm-cooldown-hint bm-cooldown-error'
+      });
+      cooldownInput.value = '1800';
+      var cooldownHint = el('div', { 'class': 'field-hint', id: 'bm-cooldown-hint', text: '默认 1800 秒（30 分钟）' });
+      var cooldownError = el('div', { 'class': 'field-error', id: 'bm-cooldown-error', role: 'alert', hidden: true });
+
+      function makeCheck(id, label, desc, checked) {
+        var input = el('input', { type: 'checkbox', id: id });
+        input.checked = !!checked;
+        var row = el('label', { 'class': 'check-row' }, input, el('span', null,
+          el('strong', { text: label }),
+          desc ? el('small', { text: desc }) : null
+        ));
+        return { input: input, row: row };
+      }
+
+      var cCurrent = makeCheck('bm-notify-current', '当前有货立即提醒',
+        '启用监控时若当前已满足有货条件，立即补发 1 封提醒（默认开启）', true);
+      var cIncrease = makeCheck('bm-notify-increase', '库存继续增加时提醒',
+        '有货后余量继续上升时再次提醒，受冷却时间限制（默认关闭）', false);
+      var cSoldOut = makeCheck('bm-notify-soldout', '售罄时提醒',
+        '库存从有货变为 0 时发送售罄通知（默认关闭）', false);
+      var cUnmetered = makeCheck('bm-notify-unmetered', '转为未标余量时提醒',
+        '从明确售罄变为未标余量（可购窗口打开）时提醒（默认关闭）', false);
+
+      function updateCooldownHint() {
+        var raw = cooldownInput.value.trim();
+        var cd = /^\d+$/.test(raw) ? Number(raw) : NaN;
+        if (cIncrease.input.checked && cd === 0) {
+          cooldownHint.textContent = '库存增加提醒开启且冷却为 0 秒时，将按 1800 秒保存。';
+        } else {
+          cooldownHint.textContent = '默认 1800 秒（30 分钟）';
+        }
+      }
+
+      var noticeEl = el('div', { 'class': 'modal-alert batch-modal-notice', hidden: true });
+      var errorEl = el('div', { 'class': 'field-error batch-modal-error', role: 'alert', hidden: true });
+
+      var body = el('div', { 'class': 'modal-body' },
+        el('div', {
+          'class': 'modal-alert',
+          text: '开启「当前有货立即提醒」可能立即入队发送；疑似换品的机型需在详情中逐台确认身份。'
+        }),
+        noticeEl,
+        enabledRow,
+        el('div', { 'class': 'form-grid' },
+          el('div', { 'class': 'form-field' },
+            el('div', { 'class': 'field-label-row' },
+              el('label', { 'class': 'field-label', for: 'bm-min-qty', text: '最小库存阈值（min_qty）' })
+            ),
+            minQtyInput,
+            el('div', { 'class': 'field-hint', id: 'bm-min-qty-hint', text: '余量 ≥ 该值时视为达标，最小为 1' }),
+            minQtyError
+          ),
+          el('div', { 'class': 'form-field' },
+            el('div', { 'class': 'field-label-row' },
+              el('label', { 'class': 'field-label', for: 'bm-cooldown', text: '增量提醒冷却时间（秒）' })
+            ),
+            cooldownInput,
+            cooldownHint,
+            cooldownError
+          )
+        ),
+        el('div', { 'class': 'settings-section' },
+          el('div', { 'class': 'section-title', text: '提醒触发条件' }),
+          cCurrent.row,
+          cIncrease.row,
+          cSoldOut.row,
+          cUnmetered.row
+        ),
+        errorEl
+      );
+
+      var cancelBtn = el('button', { type: 'button', 'class': 'btn btn-secondary', text: '取消', onclick: function () { closeModal(); } });
+      var submitBtn = el('button', { type: 'submit', 'class': 'btn btn-ink', text: '保存' });
+      var foot = el('div', { 'class': 'modal-foot' }, cancelBtn, submitBtn);
+
+      var form = el('form', { id: 'batch-watch-form', novalidate: true }, body, foot);
+
+      function markDirty() { dirty = true; }
+      enabledInput.addEventListener('change', markDirty);
+      cCurrent.input.addEventListener('change', markDirty);
+      cSoldOut.input.addEventListener('change', markDirty);
+      cUnmetered.input.addEventListener('change', markDirty);
+      cIncrease.input.addEventListener('change', function () {
+        markDirty();
+        updateCooldownHint();
+      });
+      minQtyInput.addEventListener('input', function () {
+        markDirty();
+        clearFieldError(minQtyError);
+        minQtyInput.classList.remove('is-invalid');
+      });
+      cooldownInput.addEventListener('input', function () {
+        markDirty();
+        clearFieldError(cooldownError);
+        cooldownInput.classList.remove('is-invalid');
+        updateCooldownHint();
+      });
+
+      function setFormDisabled(disabled) {
+        $all('input, select, textarea, button', form).forEach(function (c) { c.disabled = disabled; });
+        submitBtn.setAttribute('aria-busy', disabled ? 'true' : 'false');
+        form.setAttribute('aria-busy', disabled ? 'true' : 'false');
+      }
+
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        if (submitting) return;
+        clearFieldError(minQtyError);
+        clearFieldError(cooldownError);
+        minQtyInput.classList.remove('is-invalid');
+        cooldownInput.classList.remove('is-invalid');
+        errorEl.hidden = true;
+        errorEl.textContent = '';
+
+        var minRaw = minQtyInput.value.trim();
+        var minQty = /^\d+$/.test(minRaw) ? Number(minRaw) : NaN;
+        if (!isFinite(minQty) || Math.floor(minQty) !== minQty || minQty < 1) {
+          minQtyError.textContent = '请输入 ≥ 1 的整数';
+          minQtyError.hidden = false;
+          minQtyInput.classList.add('is-invalid');
+          try { minQtyInput.focus(); } catch (e) { /* ignore */ }
+          return;
+        }
+        var cdRaw = cooldownInput.value.trim();
+        var cooldown = /^\d+$/.test(cdRaw) ? Number(cdRaw) : NaN;
+        if (!isFinite(cooldown) || Math.floor(cooldown) !== cooldown || cooldown < 0) {
+          cooldownError.textContent = '请输入 ≥ 0 的整数秒';
+          cooldownError.hidden = false;
+          cooldownInput.classList.add('is-invalid');
+          try { cooldownInput.focus(); } catch (e) { /* ignore */ }
+          return;
+        }
+        var ids = collectSelectedIds();
+        if (!ids.length) {
+          errorEl.textContent = '已选机型已全部移除，无法保存。';
+          errorEl.hidden = false;
+          return;
+        }
+        if (ids.length > BATCH_WATCH_MAX) {
+          errorEl.textContent = '每次最多配置 200 台，请减少选择。';
+          errorEl.hidden = false;
+          return;
+        }
+        var payload = {
+          mode: 'overwrite',
+          product_ids: ids,
+          enabled: !!enabledInput.checked,
+          min_qty: minQty,
+          cooldown_s: cooldown,
+          notify_current: !!cCurrent.input.checked,
+          notify_increase: !!cIncrease.input.checked,
+          notify_sold_out: !!cSoldOut.input.checked,
+          notify_unmetered: !!cUnmetered.input.checked
+        };
+        submitting = true;
+        state.batchSubmitting = true;
+        state.batchModal.busy = true;
+        setFormDisabled(true);
+        updateBatchBar();
+        api('/api/v1/watches/batch', { method: 'PUT', body: payload, timeoutMs: 30000 }).then(function (res) {
+          var resp = res.body || {};
+          submitting = false;
+          state.batchSubmitting = false;
+          state.batchModal.busy = false;
+          applyBatchWatches(resp.watches);
+          closeModal(true);
+          removeSubmittedSelection(ids);
+          renderAll();
+          var updated = (typeof resp.updated_count === 'number' && isFinite(resp.updated_count)) ? resp.updated_count : (Array.isArray(resp.watches) ? resp.watches.length : ids.length);
+          var enq = (typeof resp.enqueued_immediate_count === 'number' && isFinite(resp.enqueued_immediate_count)) ? resp.enqueued_immediate_count : 0;
+          toast('已更新 ' + updated + ' 台，已加入即时通知队列 ' + enq + ' 条', 'success');
+          if (!state.selectedIds.size) restoreFocusAfterBatch();
+        }, function (err) {
+          submitting = false;
+          state.batchSubmitting = false;
+          state.batchModal.busy = false;
+          setFormDisabled(false);
+          updateBatchBar();
+          var msg = (err && err.message) || '保存批量监控规则失败，请重试';
+          errorEl.textContent = msg;
+          errorEl.hidden = false;
+          toast(msg, 'error');
+          try { submitBtn.focus(); } catch (e) { /* ignore */ }
+        });
+      });
+
+      dialog.appendChild(head);
+      dialog.appendChild(form);
+
+      state.batchModal.open = true;
+      state.batchModal.busy = false;
+      state.batchModal.sync = function () {
+        var sigNow = selectionSig();
+        if (sigNow === lastSig) return;
+        lastSig = sigNow;
+        summaryEl.textContent = summaryText();
+        var nNow = state.selectedIds.size;
+        if (nNow === 0) {
+          noticeEl.hidden = false;
+          noticeEl.classList.add('modal-alert-danger');
+          noticeEl.textContent = '已选机型已全部移除，无法保存。请关闭弹窗。';
+          submitBtn.disabled = true;
+        } else if (nNow > BATCH_WATCH_MAX) {
+          noticeEl.hidden = false;
+          noticeEl.classList.add('modal-alert-danger');
+          noticeEl.textContent = '每次最多配置 200 台，请减少选择。';
+          submitBtn.disabled = true;
+        } else {
+          noticeEl.hidden = false;
+          noticeEl.classList.remove('modal-alert-danger');
+          noticeEl.textContent = '已选机型发生变化，当前将覆盖 ' + nNow + ' 台，请确认后保存。';
+          submitBtn.disabled = false;
+          submitBtn.textContent = '确认并保存';
+        }
+      };
+    }, {
+      label: '统一配置监控',
+      triggerEl: triggerEl,
+      focusSelector: '#bm-min-qty',
+      dirtyCheck: function () { return dirty; },
+      onClose: function () {
+        if (state.view !== 'products' || !state.selectedIds.size) return;
+        var active = document.activeElement;
+        if (active && active !== document.body && active.offsetParent !== null) return;
+        var btn = dom.batchBar && dom.batchBar.querySelector('[data-focus-key="batch-config"]');
+        if (btn && !btn.disabled && typeof btn.focus === 'function') {
+          try { btn.focus(); } catch (e) { /* ignore */ }
+        }
+      }
+    });
   }
 
   /* ------------------------------------------------------------------------
@@ -3631,11 +4330,15 @@
   function buildRow(p) {
     var watchedOn = !!(p.watch && p.watch.enabled);
     var expanded = !!state.expanded[p.id];
+    var selected = state.selectedIds.has(Number(p.id));
     var row = el('div', {
-      'class': 'product-row product-grid' + (watchedOn ? ' is-watched' : '') + (expanded ? ' is-expanded' : ''),
+      'class': 'product-row product-grid' + (watchedOn ? ' is-watched' : '') + (expanded ? ' is-expanded' : '') + (selected ? ' is-selected' : ''),
       role: 'row',
       dataset: { productId: String(p.id) }
     });
+
+    /* 0) Selection checkbox */
+    var selectCell = el('div', { 'class': 'c-select', role: 'cell' }, buildSelectControl(p, 'row'));
 
     /* 1) Watch toggle */
     var watchBtn = buildWatchToggle(p, watchedOn);
@@ -3691,15 +4394,14 @@
     /* 7) Actions */
     var expandBtn = el('button', {
       type: 'button',
-      'class': 'expand-btn',
+      'class': 'btn btn-secondary btn-sm expand-btn',
       'aria-label': (expanded ? '收起 ' : '展开 ') + (p.name || '') + ' 详情',
       'aria-expanded': expanded ? 'true' : 'false',
       'aria-controls': 'product-drawer-' + p.id,
       'data-focus-key': 'expand-' + p.id,
-      title: expanded ? '收起详情' : '展开完整规格与监控规则'
+      title: expanded ? '收起详情' : '展开完整规格与监控规则',
+      text: '详情'
     });
-    var chevIc = svgIcon('chevron');
-    if (chevIc) expandBtn.appendChild(chevIc);
     expandBtn.addEventListener('click', function (ev) {
       ev.stopPropagation();
       toggleExpand(p);
@@ -3709,11 +4411,13 @@
       expandBtn
     );
 
-    appendChildren(row, [watchCell, productCell, specsCell, priceCell, stockCell, changedCell, actionCell]);
+    appendChildren(row, [selectCell, watchCell, productCell, specsCell, priceCell, stockCell, changedCell, actionCell]);
 
     row.addEventListener('click', function (ev) {
-      if (ev.target && ev.target.closest && ev.target.closest('a, button, input, label, select, textarea')) return;
-      toggleExpand(p);
+      if (!ev.target || !ev.target.closest) return;
+      if (ev.target.closest('a, button, input, label, select, textarea, .action-link, .product-detail')) return;
+      if (ev.shiftKey) shiftSelectProduct(p);
+      else normalSelectClick(p);
     });
 
     return row;
@@ -3722,9 +4426,10 @@
   function buildProductCard(p) {
     var watchedOn = !!(p.watch && p.watch.enabled);
     var expanded = !!state.expanded[p.id];
+    var selected = state.selectedIds.has(Number(p.id));
     var stockState = String(p.stock_state || 'unknown').replace(/[^a-z0-9_]/gi, '') || 'unknown';
     var card = el('div', {
-      'class': 'product-card card-stock-' + stockState + (watchedOn ? ' is-watched' : '') + (expanded ? ' is-expanded' : ''),
+      'class': 'product-card card-stock-' + stockState + (watchedOn ? ' is-watched' : '') + (expanded ? ' is-expanded' : '') + (selected ? ' is-selected' : ''),
       role: 'listitem',
       dataset: { productId: String(p.id) }
     });
@@ -3748,7 +4453,8 @@
       badges.length ? el('div', { 'class': 'card-badges' }, badges) : null
     );
     var watchBtn = buildWatchToggle(p, watchedOn, 'card-watch-toggle');
-    var header = el('div', { 'class': 'card-head' }, headMain, watchBtn);
+    var selectControl = buildSelectControl(p, 'card');
+    var header = el('div', { 'class': 'card-head' }, selectControl, headMain, watchBtn);
 
     /* Middle: 2×2 compact spec grid */
     var specLabels = ['CPU', 'RAM', '硬盘', '流量'];
@@ -3811,20 +4517,27 @@
     appendChildren(card, [header, specGrid, footer]);
 
     card.addEventListener('click', function (ev) {
-      if (ev.target && ev.target.closest && ev.target.closest('a, button, input, label, select, textarea, .product-detail')) return;
-      toggleExpand(p);
+      if (!ev.target || !ev.target.closest) return;
+      if (ev.target.closest('a, button, input, label, select, textarea, .action-link, .product-detail')) return;
+      if (ev.shiftKey) shiftSelectProduct(p);
+      else normalSelectClick(p);
     });
 
     return card;
   }
 
   function rowSignature(p) {
+    var w = p.watch;
+    var watchSig = w ? [
+      w.enabled, w.min_qty, w.notify_current, w.notify_increase, w.notify_sold_out, w.notify_unmetered, w.cooldown_s
+    ].join(',') : '';
     return JSON.stringify([
       p.name, p.external_id, p.location_display, p.location_key, p.stock_state, p.qty, p.qty_raw,
       p.parse_reason, p.price_raw, p.price_minor, p.currency, p.cycle, p.cycle_raw, p.cpu_text,
       p.ram_text, p.disk_text, p.bandwidth_text, p.ram_mb, p.disk_gb, p.revision, p.identity_suspect,
       p.presence, p.stale, p.order_url, p.changed_at, p.slug,
-      p.watch && p.watch.enabled
+      watchSig,
+      state.selectedIds.has(Number(p.id))
     ]);
   }
 
@@ -3870,7 +4583,7 @@
           eb.setAttribute('aria-expanded', 'false');
           var lbl = eb.getAttribute('aria-label') || '';
           eb.setAttribute('aria-label', lbl.replace(/^收起/, '展开'));
-          if (isCard) eb.title = '展开完整规格与监控规则';
+          eb.title = '展开完整规格与监控规则';
         }
       }
       if (detail) detail.hidden = true;
@@ -3883,7 +4596,7 @@
           eb2.setAttribute('aria-expanded', 'true');
           var lbl2 = eb2.getAttribute('aria-label') || '';
           eb2.setAttribute('aria-label', lbl2.replace(/^展开/, '收起'));
-          if (isCard) eb2.title = '收起详情';
+          eb2.title = '收起详情';
         }
       }
       if (!detail) {
@@ -3913,7 +4626,21 @@
       if (p.ram_text || p.ram_mb) items.push({ label: 'RAM', value: String(p.ram_text || (p.ram_mb + 'MB')), missing: false });
       if (p.disk_text || p.disk_gb) items.push({ label: 'Hard drive', value: String(p.disk_text || (p.disk_gb + 'GB')), missing: false });
       if (p.bandwidth_text) items.push({ label: 'Bandwidth', value: String(p.bandwidth_text), missing: false });
-      if (p.location_display) items.push({ label: 'Location', value: String(p.location_display), missing: false });
+    }
+    var locIdx = -1;
+    for (var i = 0; i < items.length; i++) {
+      if (/location|机房/i.test(items[i].label)) { locIdx = i; break; }
+    }
+    if (locIdx === -1) {
+      var locVal = (p.location_display || p.location_key || '').toString().trim();
+      items.push({
+        label: 'Location',
+        value: locVal || '机房未注明',
+        missing: !locVal,
+        isLocation: true
+      });
+    } else {
+      items[locIdx].isLocation = true;
     }
     var hasBackup = items.some(function (it) { return /backup|snapshot|快照|备份/i.test(it.label); });
     if (!hasBackup) {
@@ -3944,6 +4671,7 @@
       id: 'product-drawer-' + p.id,
       dataset: { detailFor: String(p.id) }
     });
+    detail.addEventListener('click', function (ev) { ev.stopPropagation(); });
     detail.appendChild(buildDetailContent(p));
     return detail;
   }
@@ -3957,9 +4685,21 @@
 
     var specGrid = el('div', { 'class': 'spec-grid' });
     buildSpecItems(p).forEach(function (it) {
-      specGrid.appendChild(el('div', { 'class': 'spec-item' },
+      var valueNode = el('span', { 'class': 'spec-value' + (it.missing ? ' is-missing' : ''), text: it.value });
+      var valueWrap;
+      if (it.isLocation) {
+        valueWrap = el('div', { 'class': 'spec-value-row' }, valueNode);
+        var dcLink = buildDataCentersLink('dc-inline-link', null);
+        if (dcLink) {
+          dcLink.setAttribute('data-focus-key', 'dc-detail-' + p.id);
+          valueWrap.appendChild(dcLink);
+        }
+      } else {
+        valueWrap = valueNode;
+      }
+      specGrid.appendChild(el('div', { 'class': 'spec-item' + (it.isLocation ? ' spec-item-location' : '') },
         el('span', { 'class': 'spec-label', text: it.label }),
-        el('span', { 'class': 'spec-value' + (it.missing ? ' is-missing' : ''), text: it.value })
+        valueWrap
       ));
     });
     left.appendChild(specGrid);
@@ -4082,6 +4822,15 @@
     if (ruleBtn) ruleBtn.textContent = p.watch ? '配置规则' : '设置规则';
   }
 
+  function syncCurrentPageItems(pageItems) {
+    state.currentPageItems = pageItems || [];
+    var sig = state.currentPageItems.map(function (p) { return String(p.id); }).join(',');
+    if (sig !== state.selectPageSig) {
+      state.selectPageSig = sig;
+      state.selectAnchorId = null;
+    }
+  }
+
   function renderProducts() {
     if (!dom.productList) return;
     var data = state.data;
@@ -4098,6 +4847,7 @@
       state.rowNodes = {};
       state.rowSigs = {};
       state.lastListKey = '';
+      syncCurrentPageItems([]);
       if (dom.resultCount) dom.resultCount.textContent = '—';
       if (dom.pagerProducts) { dom.pagerProducts.hidden = true; dom.pagerProducts.replaceChildren(); }
       if (state.connected) {
@@ -4109,6 +4859,7 @@
           [{ label: '立即重试', cls: 'btn btn-ink btn-sm', onClick: function () { fetchProducts(); } }]
         );
       }
+      updateBatchBar();
       return;
     }
 
@@ -4120,6 +4871,7 @@
     var meta = pagerMetaClient(filtered.length, state.pagers.products.page, pageSize);
     state.pagers.products.page = meta.page;
     var pageItems = pageSize === 0 ? filtered : filtered.slice((meta.page - 1) * pageSize, meta.page * pageSize);
+    syncCurrentPageItems(pageItems);
 
     renderPager(dom.pagerProducts, 'products', meta, {
       ariaLabel: '机型列表分页',
@@ -4145,6 +4897,7 @@
           [{ label: '清除全部筛选', cls: 'btn btn-secondary btn-sm', onClick: resetFilters }]
         );
       }
+      updateBatchBar();
       return;
     }
 
@@ -4203,6 +4956,7 @@
       state.lastListKey = listKey;
       dom.productList.replaceChildren(frag);
       restoreFocusKey(focusKey);
+      updateBatchBar();
       return;
     }
 
@@ -4211,9 +4965,11 @@
       var sig = rowSignature(p);
       var node = state.rowNodes[p.id];
       if (node && node.isConnected && state.rowSigs[p.id] === sig) {
+        applySelectionToNode(node, p);
         if (state.expanded[p.id]) {
           var d0 = state.detailNodes[p.id];
           attachDetailToNode(node, d0, isCard);
+          updateDetailDynamic(d0, p);
         }
         return;
       }
@@ -4243,6 +4999,7 @@
         delete state.rowSigs[idKey];
       }
     });
+    updateBatchBar();
   }
 
   function renderEmptyState(title, text, actions) {
@@ -4473,12 +5230,23 @@
   }
 
   function onToggleWatch(p, checked, input) {
+    if (state.batchSubmitting) {
+      if (input) {
+        input.disabled = false;
+        if (input.tagName === 'INPUT') input.checked = !checked;
+      }
+      toast('批量配置提交中，请稍候', 'warning');
+      return;
+    }
     var payload = watchPayloadFrom(p.watch, { enabled: !!checked });
     if (input) input.disabled = true;
     api('/api/v1/products/' + encodeURIComponent(p.id) + '/watch', { method: 'PUT', body: payload })
       .then(function (res) {
         var body = res.body || {};
         p.watch = body.watch || Object.assign({}, payload);
+        var ov = {};
+        ov[Number(p.id)] = p.watch;
+        recordWatchOverrides(ov);
         if (payload.enabled) {
           if (body.enqueued_immediate) {
             toast('已开启监控，当前有货提醒已入队发送', 'success');
@@ -4501,6 +5269,10 @@
   }
 
   function confirmIdentity(p, btn) {
+    if (state.batchSubmitting) {
+      toast('批量配置提交中，请稍候', 'warning');
+      return;
+    }
     if (btn) btn.disabled = true;
     var payload = watchPayloadFrom(p.watch, {
       enabled: !!(p.watch && p.watch.enabled),
@@ -4510,6 +5282,9 @@
       .then(function (res) {
         var body = res.body || {};
         if (body.watch) p.watch = body.watch;
+        var ov = {};
+        ov[Number(p.id)] = p.watch;
+        recordWatchOverrides(ov);
         p.identity_suspect = false;
         toast('已重新确认机型身份' + (p.watch && p.watch.enabled ? '，监控通知已恢复' : ''), 'success');
         renderAll();
@@ -4520,6 +5295,10 @@
   }
 
   function openWatchModal(p, triggerEl) {
+    if (state.batchSubmitting) {
+      toast('批量配置提交中，请稍候', 'warning');
+      return;
+    }
     var w = p.watch || DEFAULT_WATCH;
     openModal(function (dialog) {
       var head = el('div', { 'class': 'modal-head' },
@@ -4651,6 +5430,9 @@
           .then(function (res) {
             var resp = res.body || {};
             p.watch = resp.watch || Object.assign({}, payload);
+            var ov = {};
+            ov[Number(p.id)] = p.watch;
+            recordWatchOverrides(ov);
             if (payload.acknowledge_identity) p.identity_suspect = false;
             closeModal(true);
             if (p.watch.enabled) {
@@ -7658,6 +8440,15 @@
       tags.push(s);
     }
     var ctx = forensic.context || {};
+    if (ctx.mode !== undefined || ctx.total_count !== undefined || ctx.updated_count !== undefined || ctx.enqueued_immediate_count !== undefined) {
+      var modeLabel = ctx.mode === 'overwrite' ? '覆盖' : ctx.mode === 'toggle' ? '切换' : (ctx.mode !== undefined && ctx.mode !== null ? String(ctx.mode) : '');
+      var enabledLabel = (typeof ctx.enabled === 'boolean') ? (ctx.enabled ? '开启' : '停用') : '';
+      var modeCombo = [modeLabel, enabledLabel].filter(function (x) { return x !== ''; }).join(' · ');
+      if (modeCombo) push(modeCombo);
+      if (ctx.total_count !== undefined && ctx.total_count !== null) push('目标 ' + ctx.total_count + ' 台');
+      if (ctx.updated_count !== undefined && ctx.updated_count !== null) push('更新 ' + ctx.updated_count + ' 台');
+      if (ctx.enqueued_immediate_count !== undefined && ctx.enqueued_immediate_count !== null) push('即时入队 ' + ctx.enqueued_immediate_count + ' 条');
+    }
     if (forensic.stage && forensic.stage !== 'complete' && STAGE_LABELS[forensic.stage]) push(STAGE_LABELS[forensic.stage]);
     if (forensic.error_code) push(ERROR_CODE_SHORT[forensic.error_code] || forensic.error_code);
     if (ctx.http_status !== undefined && ctx.http_status !== null) push('HTTP ' + ctx.http_status);
@@ -7755,6 +8546,7 @@
     if (value === null || value === undefined) return '—';
     if (typeof value === 'boolean') return value ? '是' : '否';
     if (key === 'route') return ROUTE_LABELS[value] || String(value);
+    if (key === 'mode') return value === 'overwrite' ? '覆盖' : (value === 'toggle' ? '切换' : String(value));
     if (key === 'trigger') return TRIGGER_LABELS[value] || String(value);
     if (key === 'geo_status') return GEO_STATUS_LABELS[value] || String(value);
     if (key === 'status') return NOTIF_STATUS_LABELS[value] || String(value);
@@ -8839,6 +9631,7 @@
     dom.viewLogs.hidden = view !== 'logs';
     dom.viewSettings.hidden = view !== 'settings';
 
+    updateBatchBar();
     updateHash(view);
 
     if (o.deferLoad) {
@@ -9259,8 +10052,14 @@
   function init() {
     cacheDom();
     mountIcons();
+    mountDataCentersMetaLink();
     buildGeneralPresets();
     buildStaticControls();
+    if (dom.batchBar && typeof ResizeObserver !== 'undefined') {
+      var barObserver = new ResizeObserver(function () { updateBatchBarSpacer(); });
+      barObserver.observe(dom.batchBar);
+    }
+    window.addEventListener('resize', updateBatchBarSpacer);
     readFiltersFromUrl();
     syncFilterSelectValues();
     renderStatusPills();

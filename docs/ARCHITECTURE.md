@@ -259,6 +259,8 @@ sequenceDiagram
 
 **事务内记录决定，事务外执行发送。** `ApplySnapshot` 用 `Store.WithTx` 把商品、事件、规则状态、待发通知、采集源和本次运行结果一起提交。`notification_logs` 既是历史记录，也是事务发件箱（Transactional Outbox）。补货和当前有货提醒共用按规则、商品和有货期构造的 `dedupe_key`，其余库存动作按规则、商品、动作和版本去重。唯一约束配合 `ON CONFLICT ... DO NOTHING` 防止重复插入。重启后即使再次采到相同页面，持久化的规则基线也不会把持续有货当作一次新补货。
 
+**批量更新直连监控（v1.4）。** [api.go](../internal/web/api.go) 的 `PUT /api/v1/watches/batch` 接收 `mode`（`overwrite` 或 `toggle`）、去重后的 `product_ids`（1–200 个）与 `enabled`；`overwrite` 还要求完整的 `min_qty`、`cooldown_s` 与四项提醒开关，`toggle` 仅切换启用状态并沿用各机型已有配置（无既有规则时按默认值创建）。[rules.go](../internal/watch/rules.go) 的 `BatchDirectWatches` 在单个 SQLite 事务内先解析全部目标商品再逐条 upsert 规则并评估基线，任一商品不存在或参数非法都整体回滚（返回 400）；提交后仅在有新入队通知时调用一次 `Wake()`，并写入一条汇总的 `watch.batch_updated` 审计日志（仅记录模式、启用状态、总数与入队数）。
+
 [outbox.go](../internal/notify/outbox.go) 的 `Mailer` 启动即扫描发件箱，之后每 2 秒或收到 `Wake` 时继续处理。它用一条 `UPDATE ... RETURNING` 领取到期的 `pending` 或 `retry` 记录，写入 `sending` 和 60 秒租约。结果回写要求状态和租约仍匹配，以免旧任务覆盖新结果。
 
 发送前，`verify` 将超过 15 分钟的库存通知标为 `expired`，并检查规则仍启用、商品仍在列表且身份可信。补货类通知还要核对当前阈值和有货期，售罄及未标余量通知则复核各自的目标状态。已失效的任务标为 `canceled`，避免重试时发送过时消息。
@@ -366,6 +368,8 @@ HTTP 服务通常有 30 秒写超时。[批测路由](../internal/web/api.go) `P
 **事件多维筛选。** `GET /api/v1/events` 在 `product_id`、`kind` 之外新增 `location`（机房键）与 `q`（机型名称/PID 关键词，最多 100 个字符），多个条件按 AND 组合。事件响应补充 `location_display` 与 `location_key` 字段，供时间线展示机房名称并支持从机型详情携带产品 ID 一键跳转到该机型的完整时间线。
 
 **前端设置与看板。** 设置页使用 4 栏子导航，顺序固定为**通用设置 → 采集设置 → 发信设置（SMTP） → 代理池设置**，与 `SETTINGS_TABS` 一致。全站共用统一分页器与全局默认每页条数：机型看板与代理池在前端切片分页，变动时间线、发信记录与系统日志走后端页码分页。机型看板支持「列表 / 卡片」双视图切换，卡片网格在宽屏 3 列、平板 2 列、手机 1 列，两种视图共享筛选、排序、分页与展开详情状态。顶栏开源图标由 `externalAnchor` 构造受控外部链接（`target="_blank"` 与 `rel="noopener noreferrer"`），图标以 `createElementNS` 生成内联 SVG，不拼接 `innerHTML`，也不引入外部脚本或样式来源。
+
+**批量多选、详情收敛与数据中心入口（v1.4）。** 列表行与卡片不再由空白区点击展开抽屉，统一通过显式「详情」按钮（`aria-expanded` 与 `aria-controls` 指向抽屉节点）展开或收起；单击行/卡片空白区或左侧复选框切换选中状态，按住 `Shift` 点击按当前页顺序连选，复选框与按钮各自阻止冒泡。已选集合 `state.selectedIds` 独立于筛选与分页，跨页、跨筛选保留，刷新时只清理已不存在的商品；选中数大于 0 时底部浮现批量操作条，显示总数与非当前页数量，提供「全选本页」「全选筛选结果」「清空」及「一键开启」「一键停用」「统一配置监控」；超过 200 台时禁用提交并提示。提交成功后用响应中的 `watches` 就地回写商品状态、清空已提交选择并恢复键盘焦点。看板工具栏与详情抽屉的机房行旁均通过 `buildDataCentersLink` 渲染「数据中心 ↗」入口，同样复用 `externalAnchor` 的安全 HTTPS 校验与 `noopener noreferrer` 新标签页打开。样式层面在根元素启用 `overflow-y: scroll` 与 `scrollbar-gutter: stable` 全局锁定滚动槽，并加固四视图工具栏的换行与最小宽度约束，避免切换筛选与设置子导航时出现页面左右晃动。
 
 ## 5. 纵深安全边界
 

@@ -127,6 +127,7 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/v1/products", s.handleListProducts)
 	s.mux.HandleFunc("PUT /api/v1/products/{id}/watch", s.handlePutWatch)
+	s.mux.HandleFunc("PUT /api/v1/watches/batch", s.handlePutWatchBatch)
 
 	s.mux.HandleFunc("GET /api/v1/events", s.handleListEvents)
 

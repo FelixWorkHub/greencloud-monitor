@@ -79,101 +79,166 @@ func saveState(ctx context.Context, tx *sql.Tx, s model.RuleState) error {
 	return err
 }
 
+var ErrInvalidWatchBatch = errors.New("invalid watch batch")
+var ErrWatchProductMissing = fmt.Errorf("watch product missing: %w", sql.ErrNoRows)
+
 func (e *Engine) UpsertDirectWatch(ctx context.Context, productID int64, in DirectWatchInput) (model.WatchRule, bool, error) {
 	if in.MinQty < 1 || in.CooldownS < 0 {
 		return model.WatchRule{}, false, errors.New("min_qty must be positive and cooldown_s non-negative")
 	}
+	rules, count, err := e.upsertDirectWatches(ctx, []int64{productID}, in, false)
+	if err != nil {
+		return model.WatchRule{}, false, err
+	}
+	return rules[0], count > 0, nil
+}
+
+// BatchDirectWatches returns one committed rule per distinct product in request
+// order and the number of immediate notifications inserted by this transaction.
+func (e *Engine) BatchDirectWatches(ctx context.Context, productIDs []int64, mode string, in DirectWatchInput) ([]model.WatchRule, int, error) {
+	if len(productIDs) == 0 || len(productIDs) > 200 || (mode != "toggle" && mode != "overwrite") ||
+		(mode == "overwrite" && (in.MinQty < 1 || in.CooldownS < 0)) {
+		return nil, 0, ErrInvalidWatchBatch
+	}
+	ids := make([]int64, 0, len(productIDs))
+	seen := make(map[int64]bool, len(productIDs))
+	for _, id := range productIDs {
+		if id <= 0 {
+			return nil, 0, ErrInvalidWatchBatch
+		}
+		if !seen[id] {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	in.AcknowledgeIdentity = false
+	return e.upsertDirectWatches(ctx, ids, in, mode == "toggle")
+}
+
+func (e *Engine) upsertDirectWatches(ctx context.Context, ids []int64, in DirectWatchInput, toggle bool) ([]model.WatchRule, int, error) {
 	if in.NotifyIncrease && in.CooldownS == 0 {
 		in.CooldownS = 1800
 	}
 	now := e.now().UnixMilli()
+	rules := make([]model.WatchRule, 0, len(ids))
+	count := 0
+	err := e.st.WithTx(ctx, func(tx *sql.Tx) error {
+		// Resolve the entire selection in the same snapshot before writing.
+		targets := make([]product, 0, len(ids))
+		for _, id := range ids {
+			rows, err := products(ctx, tx, "id=?", id)
+			if err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				return ErrWatchProductMissing
+			}
+			targets = append(targets, rows[0])
+		}
+		for _, p := range targets {
+			rule, added, err := upsertDirectWatchTx(ctx, tx, p, in, toggle, now)
+			if err != nil {
+				return err
+			}
+			rules = append(rules, rule)
+			if added {
+				count++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	if count > 0 && e.wake != nil {
+		e.wake()
+	}
+	return rules, count, nil
+}
+
+func upsertDirectWatchTx(ctx context.Context, tx *sql.Tx, p product, in DirectWatchInput, toggle bool, now int64) (model.WatchRule, bool, error) {
+	var old DirectWatchInput
+	err := tx.QueryRowContext(ctx, `SELECT enabled,min_qty,notify_current,notify_increase,notify_sold_out,notify_unmetered,cooldown_s
+ FROM watch_rules WHERE kind='direct' AND source_id=? AND product_id=?`, p.SourceID, p.ID).Scan(
+		&old.Enabled, &old.MinQty, &old.NotifyCurrent, &old.NotifyIncrease, &old.NotifySoldOut, &old.NotifyUnmetered, &old.CooldownS)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return model.WatchRule{}, false, err
+	}
+	if toggle {
+		enabled := in.Enabled
+		in = old
+		if errors.Is(err, sql.ErrNoRows) {
+			in = DirectWatchInput{MinQty: 1, NotifyCurrent: true, CooldownS: 1800}
+		}
+		in.Enabled = enabled
+	}
 	r := model.WatchRule{
-		Kind: model.RuleKindDirect, ProductID: &productID, Enabled: in.Enabled, MinQty: in.MinQty,
+		Kind: model.RuleKindDirect, SourceID: p.SourceID, ProductID: &p.ID, Enabled: in.Enabled, MinQty: in.MinQty,
 		NotifyCurrent: in.NotifyCurrent, NotifyIncrease: in.NotifyIncrease, NotifySoldOut: in.NotifySoldOut,
 		NotifyUnmetered: in.NotifyUnmetered, CooldownS: in.CooldownS, UpdatedAt: now,
 	}
-	var added bool
-	err := e.st.WithTx(ctx, func(tx *sql.Tx) error {
-		m, err := products(ctx, tx, "id=?", productID)
-		if err != nil {
-			return err
-		}
-		if len(m) == 0 {
-			return sql.ErrNoRows
-		}
-		p := m[0]
-		r.SourceID = p.SourceID
-		var enabled bool
-		var minQty int
-		err = tx.QueryRowContext(ctx, `SELECT enabled,min_qty FROM watch_rules WHERE kind='direct' AND source_id=? AND product_id=?`, p.SourceID, p.ID).Scan(&enabled, &minQty)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		err = tx.QueryRowContext(ctx, `INSERT INTO watch_rules(source_id,kind,product_id,enabled,min_qty,notify_current,notify_increase,notify_sold_out,notify_unmetered,cooldown_s,updated_at)
+	err = tx.QueryRowContext(ctx, `INSERT INTO watch_rules(source_id,kind,product_id,enabled,min_qty,notify_current,notify_increase,notify_sold_out,notify_unmetered,cooldown_s,updated_at)
  VALUES(?,'direct',?,?,?,?,?,?,?,?,?) ON CONFLICT(source_id,product_id) WHERE kind='direct' DO UPDATE SET enabled=excluded.enabled,min_qty=excluded.min_qty,notify_current=excluded.notify_current,
  notify_increase=excluded.notify_increase,notify_sold_out=excluded.notify_sold_out,notify_unmetered=excluded.notify_unmetered,cooldown_s=excluded.cooldown_s,updated_at=excluded.updated_at RETURNING id,name`,
-			p.SourceID, p.ID, r.Enabled, r.MinQty, r.NotifyCurrent, r.NotifyIncrease, r.NotifySoldOut, r.NotifyUnmetered, r.CooldownS, now).Scan(&r.ID, &r.Name)
-		if err != nil {
-			return err
+		p.SourceID, p.ID, r.Enabled, r.MinQty, r.NotifyCurrent, r.NotifyIncrease, r.NotifySoldOut, r.NotifyUnmetered, r.CooldownS, now).Scan(&r.ID, &r.Name)
+	if err != nil {
+		return model.WatchRule{}, false, err
+	}
+	added, err := updateDirectState(ctx, tx, p, old, r, in.AcknowledgeIdentity, now)
+	return r, added, err
+}
+
+// Evaluate a copy so suppressing a baseline notification never changes the
+// configuration returned to the caller.
+func updateDirectState(ctx context.Context, tx *sql.Tx, p product, old DirectWatchInput, r model.WatchRule, acknowledgeIdentity bool, now int64) (bool, error) {
+	ack := acknowledgeIdentity && p.IdentitySuspect
+	if ack {
+		if _, err := tx.ExecContext(ctx, `UPDATE products SET identity_suspect=0 WHERE id=?`, p.ID); err != nil {
+			return false, err
 		}
-		ack := in.AcknowledgeIdentity && p.IdentitySuspect
-		if ack {
-			if _, err := tx.ExecContext(ctx, `UPDATE products SET identity_suspect=0 WHERE id=?`, p.ID); err != nil {
-				return err
-			}
-			p.IdentitySuspect = false
-		}
-		state, err := loadState(ctx, tx, r.ID, p.ID)
-		if err != nil {
-			return err
-		}
-		if !r.Enabled {
-			state.LastEligible = nil
-			state.LastEpisodeID = ""
-			return saveState(ctx, tx, state)
-		}
-		if enabled && !ack && minQty == r.MinQty {
-			return nil
-		}
-		src, err := loadSource(ctx, tx, p.SourceID)
-		if err != nil {
-			return err
-		}
-		if ack {
-			state.LastEligible = nil
-			state.LastEpisodeID = ""
-		}
-		r.NotifyCurrent = in.NotifyCurrent && (!enabled || ack) && !model.IsSourceStale(src, now) &&
-			p.Presence == model.PresenceActive && !p.IdentitySuspect
-		if !ack && r.NotifyCurrent && state.LastEnqueuedAt != nil && p.Qty != nil && *p.Qty >= r.MinQty {
-			// A change to price or quantity alone does not start a new episode.
-			// If the last stock alert is still current, restore its episode ID
-			// so an in-flight retry can also pass the mailer's preflight check.
-			var prior string
-			err := tx.QueryRowContext(ctx, `SELECT episode_id FROM notification_logs n
+		p.IdentitySuspect = false
+	}
+	state, err := loadState(ctx, tx, r.ID, p.ID)
+	if err != nil {
+		return false, err
+	}
+	if !r.Enabled {
+		state.LastEligible = nil
+		state.LastEpisodeID = ""
+		return false, saveState(ctx, tx, state)
+	}
+	if old.Enabled && !ack && old.MinQty == r.MinQty {
+		return false, nil
+	}
+	src, err := loadSource(ctx, tx, p.SourceID)
+	if err != nil {
+		return false, err
+	}
+	if ack {
+		state.LastEligible = nil
+		state.LastEpisodeID = ""
+	}
+	r.NotifyCurrent = r.NotifyCurrent && (!old.Enabled || ack) && !model.IsSourceStale(src, now) &&
+		p.Presence == model.PresenceActive && !p.IdentitySuspect
+	if !ack && r.NotifyCurrent && state.LastEnqueuedAt != nil && p.Qty != nil && *p.Qty >= r.MinQty {
+		// A change to price or quantity alone does not start a new episode.
+		// If the last stock alert is still current, restore its episode ID
+		// so an in-flight retry can also pass the mailer's preflight check.
+		var prior string
+		err := tx.QueryRowContext(ctx, `SELECT episode_id FROM notification_logs n
               WHERE rule_id=? AND product_id=? AND category='stock'
                 AND json_extract(payload_json,'$.trigger_type') IN ('current_in_stock','restocked','qty_increased')
                 AND NOT EXISTS (SELECT 1 FROM stock_events e WHERE e.product_id=n.product_id AND e.observed_at>n.created_at
                  AND (json_extract(e.after_json,'$.qty')<? OR json_extract(e.after_json,'$.stock_state')='unmetered' OR e.kind='identity_changed'))
               ORDER BY id DESC LIMIT 1`, r.ID, p.ID, r.MinQty).Scan(&prior)
-			if err == nil {
-				state.LastEligible = new(true)
-				state.LastEpisodeID = prior
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
+		if err == nil {
+			state.LastEligible = new(true)
+			state.LastEpisodeID = prior
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return false, err
 		}
-		added, err = evaluate(ctx, tx, src, r, p, state, nil, now, true)
-		r.NotifyCurrent = in.NotifyCurrent
-		return err
-	})
-	if err != nil {
-		return model.WatchRule{}, false, err
 	}
-	if added && e.wake != nil {
-		e.wake()
-	}
-	return r, added, nil
+	return evaluate(ctx, tx, src, r, p, state, nil, now, true)
 }
 
 // Editing a rule establishes a baseline. Only an explicit opt-in can emit mail
