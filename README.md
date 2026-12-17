@@ -2,6 +2,8 @@
 
 极轻量、单人自托管、单容器 Docker 部署的 GreenCloud（绿云）促销机库存监控小工具。
 
+> 想深入了解目录结构、系统数据流、防误报状态机、代理池与安全边界设计，请参阅 [项目架构与设计指南（docs/ARCHITECTURE.md）](./docs/ARCHITECTURE.md)。
+
 ## 项目简介与核心特性
 
 - **轻量单容器**：Go 静态编译 + `scratch` 镜像（目标 ≤ 50 MB，常驻内存目标 ≤ 64 MiB），单进程同时承担后台轮询、SQLite 存储与 Web 服务。
