@@ -30,10 +30,11 @@ import (
 const (
 	maxBodyBytes = 1 << 20 // 1 MiB for JSON write endpoints
 
-	authMaxFailures   = 5
-	authFailureWindow = time.Minute
-	authLockDuration  = 5 * time.Minute
-	authRealm         = `Basic realm="GreenCloud Monitor"`
+	maxAuthLimiterEntries = 4096
+	authMaxFailures       = 5
+	authFailureWindow     = time.Minute
+	authLockDuration      = 5 * time.Minute
+	authRealm             = `Basic realm="GreenCloud Monitor"`
 
 	contentSecurityPolicy = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'"
 )
@@ -337,29 +338,38 @@ func clientIP(r *http.Request) string {
 
 // authLimiter tracks failed Basic Auth attempts per client IP.
 type authLimiter struct {
-	mu        sync.Mutex
-	entries   map[string]*authEntry
-	now       func() time.Time
-	lastSweep time.Time
+	mu         sync.Mutex
+	entries    map[string]*authEntry
+	maxEntries int
+	now        func() time.Time
+	lastSweep  time.Time
 }
 
 type authEntry struct {
 	failures    []time.Time
 	lockedUntil time.Time
+	lastSeen    time.Time
 }
 
 func newAuthLimiter(now func() time.Time) *authLimiter {
-	return &authLimiter{entries: make(map[string]*authEntry), now: now}
+	return &authLimiter{entries: make(map[string]*authEntry), maxEntries: maxAuthLimiterEntries, now: now}
 }
 
-// sweepLocked drops stale entries; l.mu must be held.
-func (l *authLimiter) sweepLocked(now time.Time) {
-	if !l.lastSweep.IsZero() && now.Sub(l.lastSweep) < time.Minute {
+// sweepLocked drops stale entries under l.mu. A new IP at capacity forces
+// a full sweep and only displaces a live entry if expiry freed no space.
+func (l *authLimiter) sweepLocked(now time.Time, makeRoom bool) {
+	if !makeRoom && !l.lastSweep.IsZero() && now.Sub(l.lastSweep) < time.Minute {
 		return
 	}
 	l.lastSweep = now
+	var oldestIP, earliestLockIP string
+	var oldest, earliestLock *authEntry
 	for ip, e := range l.entries {
 		if now.Before(e.lockedUntil) {
+			if makeRoom && (earliestLock == nil || e.lockedUntil.Before(earliestLock.lockedUntil) ||
+				(e.lockedUntil.Equal(earliestLock.lockedUntil) && e.lastSeen.Before(earliestLock.lastSeen))) {
+				earliestLockIP, earliestLock = ip, e
+			}
 			continue
 		}
 		fresh := e.failures[:0]
@@ -370,8 +380,19 @@ func (l *authLimiter) sweepLocked(now time.Time) {
 		}
 		if len(fresh) == 0 {
 			delete(l.entries, ip)
+			continue
+		}
+		e.failures = fresh
+		if makeRoom && (oldest == nil || e.lastSeen.Before(oldest.lastSeen)) {
+			oldestIP, oldest = ip, e
+		}
+	}
+	// Never let single-failure traffic displace an active lockout.
+	if makeRoom && len(l.entries) >= l.maxEntries {
+		if oldest != nil {
+			delete(l.entries, oldestIP)
 		} else {
-			e.failures = fresh
+			delete(l.entries, earliestLockIP)
 		}
 	}
 }
@@ -380,11 +401,12 @@ func (l *authLimiter) check(ip string) (bool, time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	l.sweepLocked(now)
+	l.sweepLocked(now, false)
 	e := l.entries[ip]
 	if e == nil {
 		return false, time.Time{}
 	}
+	e.lastSeen = now
 	if !e.lockedUntil.IsZero() {
 		if now.Before(e.lockedUntil) {
 			return true, e.lockedUntil
@@ -398,12 +420,13 @@ func (l *authLimiter) recordFailure(ip string) (bool, time.Time, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	l.sweepLocked(now)
+	l.sweepLocked(now, len(l.entries) >= l.maxEntries && l.entries[ip] == nil)
 	e := l.entries[ip]
 	if e == nil {
 		e = &authEntry{}
 		l.entries[ip] = e
 	}
+	e.lastSeen = now
 	fresh := e.failures[:0]
 	for _, t := range e.failures {
 		if now.Sub(t) < authFailureWindow {

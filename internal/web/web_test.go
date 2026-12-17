@@ -476,6 +476,105 @@ func TestAuth(t *testing.T) {
 	})
 }
 
+func TestAuthLimiterBurstPreservesLockout(t *testing.T) {
+	clock := newTestClock(time.Unix(1700000000, 0))
+	limiter := newAuthLimiter(clock.Now)
+	s := &Server{cfg: config.Config{AuthEnabled: true}, limiter: limiter, now: clock.Now}
+	handler := s.authMiddleware(http.NotFoundHandler())
+	fail := func(ip string, want int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/products", nil)
+		req.RemoteAddr = ip + ":4321"
+		req.SetBasicAuth("admin", "wrong")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s got HTTP %d, want %d", ip, rec.Code, want)
+		}
+	}
+	const target = "203.0.113.5"
+	for range authMaxFailures - 1 {
+		fail(target, http.StatusUnauthorized)
+	}
+	fail(target, http.StatusTooManyRequests)
+	// Make the lockout older than all the noise, still within the same second.
+	clock.Advance(time.Millisecond)
+	for i := range maxAuthLimiterEntries + 1024 {
+		fail(fmt.Sprintf("10.0.%d.%d", i/256, i%256), http.StatusUnauthorized)
+		if got, want := len(limiter.entries), min(i+2, maxAuthLimiterEntries); got != want {
+			t.Fatalf("after %d distinct IPs got %d entries, want %d", i+2, got, want)
+		}
+	}
+	fail(target, http.StatusTooManyRequests)
+}
+
+func TestAuthLimiterAllLockedEviction(t *testing.T) {
+	clock := newTestClock(time.Unix(1700000000, 0))
+	l := newAuthLimiter(clock.Now)
+	l.maxEntries = 4
+	for i, ip := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"} {
+		if i >= 2 {
+			clock.Advance(time.Second)
+		}
+		for range authMaxFailures {
+			l.recordFailure(ip)
+		}
+		if locked, _ := l.check(ip); !locked {
+			t.Fatalf("%s was not locked", ip)
+		}
+	}
+	// The first two locks expire together. Revisit both after the others
+	// so the earliest expiry takes priority over the oldest request.
+	clock.Advance(time.Second)
+	l.check("192.0.2.2")
+	clock.Advance(time.Second)
+	l.check("192.0.2.1")
+	for i := 1; i <= authMaxFailures; i++ {
+		_, _, attempts := l.recordFailure("192.0.2.5")
+		if len(l.entries) != l.maxEntries || attempts != i {
+			t.Fatalf("attempt %d got %d entries and %d failures", i, len(l.entries), attempts)
+		}
+	}
+	if l.entries["192.0.2.2"] != nil {
+		t.Fatal("expected eviction of the least recently seen IP among the earliest expiring locks")
+	}
+}
+
+func TestAuthLimiterEvictsOldestUnlocked(t *testing.T) {
+	clock := newTestClock(time.Unix(1700000000, 0))
+	l := newAuthLimiter(clock.Now)
+	l.maxEntries = 2
+	l.recordFailure("192.0.2.1")
+	clock.Advance(time.Second)
+	l.recordFailure("192.0.2.2")
+	clock.Advance(time.Second)
+	l.recordFailure("192.0.2.1")
+	l.recordFailure("192.0.2.3")
+	if len(l.entries) != 2 || l.entries["192.0.2.2"] != nil {
+		t.Fatal("expected the oldest unlocked IP to be evicted")
+	}
+	if _, _, attempts := l.recordFailure("192.0.2.1"); attempts != 3 {
+		t.Fatalf("retained IP has %d failures, want 3", attempts)
+	}
+}
+
+func TestAuthLimiterForcesExpiryAtCapacity(t *testing.T) {
+	clock := newTestClock(time.Unix(1700000000, 0))
+	l := newAuthLimiter(clock.Now)
+	l.maxEntries = 3
+	l.check("192.0.2.1") // Start the periodic sweep timer.
+	clock.Advance(10 * time.Second)
+	l.recordFailure("192.0.2.1")
+	l.recordFailure("192.0.2.2")
+	clock.Advance(50 * time.Second)
+	l.recordFailure("192.0.2.3") // Periodic sweep, all entries still fresh.
+	clock.Advance(10 * time.Second)
+	l.recordFailure("192.0.2.4")
+	if len(l.entries) != 2 || l.entries["192.0.2.3"] == nil || l.entries["192.0.2.4"] == nil {
+		t.Fatal("expected both expired entries to be swept and both fresh entries to remain")
+	}
+}
+
 func TestAuthDisabledAllowsAnonymous(t *testing.T) {
 	f := newWebFixture(t)
 	cfg := f.cfg
