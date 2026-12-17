@@ -1,0 +1,17 @@
+.git
+.gitignore
+.env
+.env.*
+data/
+*.db
+*.db-*
+*.lock
+*.log
+docs/
+README.md
+docker-compose.yml
+testdata/
+*_test.go
+/monitor
+monitor.exe
+coverage.*

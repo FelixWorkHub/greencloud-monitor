@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="GreenCloud Budget KVM 促销机库存监控看板">
+  <title>GreenCloud 库存监控</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23059669'/%3E%3Cg transform='translate(4 4)' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2.5L19.5 5.6V11.4C19.5 16.1 16.4 19.7 12 21.5C7.6 19.7 4.5 16.1 4.5 11.4V5.6L12 2.5Z' fill='rgba(255,255,255,0.12)'/%3E%3Cpath d='M7.5 12.2H10L11.4 9.2L13.1 14.8L14.5 12.2H16.5'/%3E%3C/g%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./app.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar" id="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2.5L19.5 5.6V11.4C19.5 16.1 16.4 19.7 12 21.5C7.6 19.7 4.5 16.1 4.5 11.4V5.6L12 2.5Z" fill="rgba(255,255,255,0.12)"/>
+              <path d="M7.5 12.2H10L11.4 9.2L13.1 14.8L14.5 12.2H16.5"/>
+            </svg>
+          </span>
+          <div class="brand-text">
+            <div class="brand-title-row">
+              <span class="brand-name">GreenCloud</span>
+              <span class="brand-tag">监控</span>
+            </div>
+            <div class="brand-subline">
+              <a id="source-link" class="brand-source-link" target="_blank" rel="noopener noreferrer" hidden><span id="source-title">Budget KVM Sale</span><span class="ext-arrow" aria-hidden="true">↗</span></a>
+              <span id="source-title-fallback" class="brand-source-fallback">Budget KVM Sale</span>
+            </div>
+          </div>
+        </div>
+
+        <nav class="nav-pills" role="tablist" aria-label="视图切换">
+          <button type="button" class="nav-pill tab-btn is-active" data-view="products" role="tab" aria-selected="true">
+            <span class="nav-ico" data-icon="grid" aria-hidden="true"></span>
+            <span class="nav-label">机型看板</span>
+            <span class="nav-badge-dot nav-dot-brand" id="nav-dot-products" aria-hidden="true" hidden></span>
+          </button>
+          <button type="button" class="nav-pill tab-btn" data-view="history" role="tab" aria-selected="false">
+            <span class="nav-ico" data-icon="activity" aria-hidden="true"></span>
+            <span class="nav-label">变动与发信</span>
+          </button>
+          <button type="button" class="nav-pill tab-btn" data-view="logs" role="tab" aria-selected="false">
+            <span class="nav-ico" data-icon="terminal" aria-hidden="true"></span>
+            <span class="nav-label">系统日志</span>
+            <span class="nav-badge-dot nav-dot-danger" id="nav-dot-logs" aria-hidden="true" hidden></span>
+          </button>
+          <button type="button" class="nav-pill tab-btn" data-view="settings" role="tab" aria-selected="false">
+            <span class="nav-ico" data-icon="gear" aria-hidden="true"></span>
+            <span class="nav-label">系统设置</span>
+          </button>
+        </nav>
+
+        <div class="topbar-actions">
+          <div id="status-beacon" class="status-beacon health-unknown" title="状态信标">
+            <span class="beacon-dot" aria-hidden="true"></span>
+            <span id="health-text" class="beacon-text">连接中</span>
+            <span id="beacon-sep" class="beacon-sep" aria-hidden="true">·</span>
+            <span id="countdown" class="beacon-countdown mono">—</span>
+            <button type="button" id="btn-resume" class="beacon-resume" hidden>恢复</button>
+          </div>
+          <button type="button" id="btn-refresh" class="btn btn-ink btn-refresh" aria-label="立即检查">
+            <span class="refresh-ico" id="refresh-ico" aria-hidden="true"></span>
+            <span class="btn-label label-full" id="refresh-label">立即检查</span>
+            <span class="btn-label label-short" id="refresh-label-short" aria-hidden="true">检查</span>
+            <span class="cooldown-ring" id="cooldown-ring" hidden aria-hidden="true"></span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div id="banners" class="banners" aria-live="polite" hidden></div>
+
+      <!-- ===== 机型看板 ===== -->
+      <section id="view-products" class="view" role="tabpanel" aria-label="机型看板">
+        <div id="kpi-grid" class="kpi-grid"></div>
+
+        <div class="filter-bar">
+          <div class="filter-row filter-row-main">
+            <div class="search-wrap">
+              <span class="search-icon" id="search-icon" data-icon="search" aria-hidden="true"></span>
+              <label class="sr-only" for="filter-q">搜索机型</label>
+              <input id="filter-q" type="search" class="input search-input" placeholder="搜索名称 / PID / 机房 / CPU…" autocomplete="off" spellcheck="false">
+              <button type="button" id="btn-clear-q" class="search-clear" aria-label="清空搜索关键词" hidden>×</button>
+            </div>
+            <div id="status-pills" class="segmented status-segmented" role="group" aria-label="库存状态筛选"></div>
+            <div class="filter-selects">
+              <label class="sr-only" for="filter-loc">机房筛选</label>
+              <select id="filter-loc" class="select" aria-label="机房筛选"></select>
+              <label class="sr-only" for="filter-cycle">周期筛选</label>
+              <select id="filter-cycle" class="select" aria-label="周期筛选"></select>
+              <label class="sr-only" for="filter-sort">排序方式</label>
+              <select id="filter-sort" class="select" aria-label="排序方式"></select>
+            </div>
+            <button type="button" id="btn-watched-toggle" class="watch-filter-pill" aria-pressed="false">
+              <span class="watch-pill-ico" data-icon="bell" aria-hidden="true"></span>
+              <span>仅看已监控</span>
+            </button>
+          </div>
+          <div class="filter-row filter-row-meta">
+            <div class="filter-meta-left">
+              <span id="result-count" class="result-count">—</span>
+              <span id="active-filter-count" class="filter-count-badge" hidden></span>
+              <button type="button" id="btn-clear-filters" class="link-btn" hidden>重置</button>
+            </div>
+            <span id="sync-note" class="sync-note"></span>
+          </div>
+        </div>
+
+        <div class="panel list-panel">
+          <div class="product-head product-grid" aria-hidden="true">
+            <div class="c-watch">监控</div>
+            <div class="c-product">机型与机房</div>
+            <div class="c-specs">硬件与流量规格</div>
+            <div class="c-price">价格与周期</div>
+            <div class="c-stock">实时库存</div>
+            <div class="c-changed col-changed">上次变动</div>
+            <div class="c-action">操作</div>
+          </div>
+          <div id="product-list" class="product-list" role="table" aria-label="机型列表"></div>
+          <div id="product-empty" class="empty-state" hidden></div>
+        </div>
+        <p class="list-footnote">点击任意行可展开完整规格、退款条款、监控规则与最近库存变动；抓取失败时不会将机型误判为售罄。</p>
+      </section>
+
+      <!-- ===== 变动与发信 ===== -->
+      <section id="view-history" class="view" hidden role="tabpanel" aria-label="变动与发信">
+        <div class="panel history-panel">
+          <div class="panel-head history-head">
+            <div class="segmented" id="history-subtabs" role="tablist" aria-label="变动与发信分类">
+              <button type="button" class="seg-btn subtab-btn is-active" data-subtab="events" role="tab" aria-selected="true">库存变动时间线</button>
+              <button type="button" class="seg-btn subtab-btn" data-subtab="notifications" role="tab" aria-selected="false">发信记录</button>
+            </div>
+            <div class="history-head-right">
+              <label class="sr-only" for="event-kind">变动类型</label>
+              <select id="event-kind" class="select select-sm" aria-label="变动类型"></select>
+              <label class="sr-only" for="notif-status">发送状态</label>
+              <select id="notif-status" class="select select-sm" aria-label="发送状态" hidden></select>
+              <button type="button" id="btn-history-reload" class="btn btn-secondary btn-sm">刷新</button>
+            </div>
+          </div>
+
+          <div id="subtab-events" class="subtab-body">
+            <div id="event-list" class="timeline"></div>
+            <div class="load-more-wrap">
+              <button type="button" id="btn-events-more" class="btn btn-secondary" hidden>加载更多</button>
+            </div>
+          </div>
+
+          <div id="subtab-notifications" class="subtab-body" hidden>
+            <div class="notif-head notif-grid" aria-hidden="true">
+              <div class="ncol-status">状态</div>
+              <div class="ncol-subject">类型与主题</div>
+              <div class="ncol-recipient">收件人与尝试</div>
+              <div class="ncol-time">时间</div>
+              <div class="ncol-action">操作</div>
+            </div>
+            <div id="notif-list" class="notif-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== 系统日志 ===== -->
+      <section id="view-logs" class="view" hidden role="tabpanel" aria-label="系统日志">
+        <div class="panel logs-panel">
+          <div class="panel-head logs-head">
+            <div class="panel-title-wrap">
+              <h2>系统日志</h2>
+              <span id="logs-summary" class="panel-sub">—</span>
+            </div>
+            <div class="logs-head-actions">
+              <label class="auto-refresh-toggle" for="logs-autorefresh">
+                <span class="switch switch-sm">
+                  <input type="checkbox" id="logs-autorefresh" checked>
+                  <span class="switch-track"></span>
+                </span>
+                <span class="auto-refresh-label">自动刷新 5s</span>
+                <span class="auto-refresh-dot" id="logs-auto-dot" aria-hidden="true"></span>
+              </label>
+              <button type="button" id="btn-logs-refresh" class="btn btn-secondary btn-sm">刷新</button>
+            </div>
+          </div>
+          <div class="logs-toolbar">
+            <div class="field-inline log-module-field">
+              <label class="sr-only" for="log-module">模块</label>
+              <select id="log-module" class="select" aria-label="模块筛选"></select>
+            </div>
+            <div id="log-level-pills" class="segmented log-level-pills" role="group" aria-label="日志级别筛选"></div>
+            <div class="search-wrap log-search-wrap">
+              <span class="search-icon" id="log-search-icon" data-icon="search" aria-hidden="true"></span>
+              <label class="sr-only" for="log-q">搜索日志关键词</label>
+              <input id="log-q" type="search" class="input search-input" placeholder="搜索日志关键词…" autocomplete="off" spellcheck="false">
+              <button type="button" id="btn-clear-log-q" class="search-clear" aria-label="清空日志搜索" hidden>×</button>
+            </div>
+          </div>
+          <div id="log-corr-bar" class="log-corr-bar" hidden></div>
+          <div id="logs-new-bar" class="logs-new-bar" hidden>
+            <button type="button" id="btn-logs-new" class="logs-new-btn">有 0 条新日志</button>
+          </div>
+          <div id="log-list" class="log-list"></div>
+          <div class="load-more-wrap logs-more-wrap">
+            <button type="button" id="btn-logs-more" class="btn btn-secondary" hidden>加载更多</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== 系统设置 ===== -->
+      <section id="view-settings" class="view" hidden role="tabpanel" aria-label="系统设置">
+        <div class="settings-layout">
+          <nav class="settings-nav" role="tablist" aria-label="设置分类">
+            <button type="button" class="settings-nav-btn is-active" data-settings-tab="collect" role="tab" aria-selected="true">
+              <span class="nav-ico" data-icon="sliders" aria-hidden="true"></span>
+              <span class="nav-text">
+                <strong>采集设置</strong>
+                <small>轮询周期与采集源状态</small>
+              </span>
+            </button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="proxy" role="tab" aria-selected="false">
+              <span class="nav-ico" data-icon="globe" aria-hidden="true"></span>
+              <span class="nav-text">
+                <strong>代理池设置</strong>
+                <small>出口归属、批量测速与策略</small>
+              </span>
+            </button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="smtp" role="tab" aria-selected="false">
+              <span class="nav-ico" data-icon="mail" aria-hidden="true"></span>
+              <span class="nav-text">
+                <strong>发信设置<span class="nav-extra">（SMTP）</span></strong>
+                <small>邮局预设与测试发信</small>
+              </span>
+            </button>
+          </nav>
+
+          <div class="settings-content">
+            <div id="settings-collect" class="panel settings-card" data-settings-panel="collect">
+              <div class="panel-head">
+                <div class="panel-title-wrap">
+                  <h2>采集设置</h2>
+                  <p class="panel-sub">采集源状态与定时轮询配置</p>
+                </div>
+                <span id="source-health-inline" class="muted"></span>
+              </div>
+              <div id="source-settings-body" class="settings-body"></div>
+            </div>
+
+            <div id="settings-proxy" class="panel settings-card" data-settings-panel="proxy" hidden>
+              <div class="panel-head proxy-panel-head">
+                <div class="panel-title-wrap">
+                  <h2>代理池设置</h2>
+                  <p class="panel-sub">Round-Robin 轮询 · 故障自动切换下一启用节点</p>
+                </div>
+                <div class="proxy-head-actions">
+                  <button type="button" id="btn-proxy-test-all" class="btn btn-cobalt-outline btn-sm" disabled>
+                    <span class="btn-ico" data-icon="bolt" aria-hidden="true"></span>
+                    <span class="btn-label">一键测试全部</span>
+                  </button>
+                  <button type="button" id="btn-proxy-add" class="btn btn-ink btn-sm">
+                    <span class="btn-ico" data-icon="plus" aria-hidden="true"></span>
+                    <span class="btn-label">添加代理</span>
+                  </button>
+                </div>
+              </div>
+              <div class="settings-body proxy-body">
+                <div id="proxy-policy-bar" class="proxy-policy-bar"></div>
+                <p class="proxy-geo-note">连通成功后将经该代理查询出口归属（定位服务可见代理出口 IP，位置仅供参考）</p>
+                <div class="proxy-head proxy-grid" aria-hidden="true">
+                  <div class="pcol-identity">代理与协议</div>
+                  <div class="pcol-geo">出口国家/地区 &amp; IP</div>
+                  <div class="pcol-status">连通状态与延迟</div>
+                  <div class="pcol-enabled">启用</div>
+                  <div class="pcol-actions">操作</div>
+                </div>
+                <div id="proxy-list" class="proxy-list"></div>
+              </div>
+            </div>
+
+            <div id="settings-smtp" class="panel settings-card" data-settings-panel="smtp" hidden>
+              <div class="panel-head">
+                <div class="panel-title-wrap">
+                  <h2>发信设置（SMTP）</h2>
+                  <p class="panel-sub">补货提醒邮件投递配置与测试</p>
+                </div>
+                <span id="smtp-status-tag" class="badge badge-muted">未加载</span>
+              </div>
+              <div id="smtp-settings-body" class="settings-body"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>GreenCloud 库存监控 · 数据每 5 秒自动刷新（页面隐藏时暂停）</span>
+      <span class="footer-sep">·</span>
+      <span>时间显示时区：Asia/Shanghai（UTC+8）</span>
+    </footer>
+  </div>
+
+  <div id="modal-root" class="modal-backdrop" hidden></div>
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>
+
+  <noscript>
+    <div class="noscript-warning">此看板需要启用 JavaScript 才能加载实时库存数据。</div>
+  </noscript>
+  <script src="./app.js" defer></script>
+</body>
+</html>

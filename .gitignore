@@ -1,0 +1,39 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# SQLite databases & locks
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.lock
+/data/
+data/
+.master.key
+
+# Logs & temporary build outputs
+*.log
+/monitor
+monitor.exe
+/bin/
+/out/
+/dist/
+coverage.out
+coverage.html
+
+# Never commit raw full external HTML snapshots
+testdata/raw/
+*.snapshot.html
+
+# OS / IDE artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local planning & design docs (kept locally, not uploaded)
+/docs/PRD.md
+/docs/TASK-BOARD.md
+/docs/UI-DESIGN-v2.md

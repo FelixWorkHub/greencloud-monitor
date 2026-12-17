@@ -1,0 +1,56 @@
+services:
+  monitor:
+    build: .
+    image: greencloud-monitor:local
+    container_name: greencloud-monitor
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      TZ: "${TZ:-Asia/Shanghai}"
+      DB_PATH: /data/monitor.db
+      LISTEN_ADDR: ":8080"
+      AUTH_ENABLED: "${AUTH_ENABLED:-true}"
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?请在 .env 中设置 ADMIN_PASSWORD}"
+      # 可选：留空时首次启动自动生成 32 字节密钥并持久化至 /data/.master.key (0600)
+      MASTER_KEY_B64: "${MASTER_KEY_B64:-}"
+      DEFAULT_INTERVAL_SECONDS: "${DEFAULT_INTERVAL_SECONDS:-60}"
+      HTTP_USER_AGENT: "${HTTP_USER_AGENT:-}"
+      SMTP_ALLOW_PRIVATE_NET: "${SMTP_ALLOW_PRIVATE_NET:-false}"
+      # 可选：SMTP 环境变量覆盖（优先级高于 Web 设置页）
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-}"
+      SMTP_TLS_MODE: "${SMTP_TLS_MODE:-}"
+      SMTP_USERNAME: "${SMTP_USERNAME:-}"
+      SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      SMTP_FROM: "${SMTP_FROM:-}"
+      SMTP_TO: "${SMTP_TO:-}"
+      GOMEMLIMIT: 80MiB
+    volumes:
+      - monitor_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: "0.50"
+    pids_limit: 64
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "/monitor", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+volumes:
+  monitor_data: {}
