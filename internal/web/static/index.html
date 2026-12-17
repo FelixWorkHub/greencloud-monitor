@@ -214,6 +214,7 @@
                 <span class="auto-refresh-label">自动刷新 5s</span>
                 <span class="auto-refresh-dot" id="logs-auto-dot" aria-hidden="true"></span>
               </label>
+              <button type="button" id="btn-logs-mark-read" class="btn btn-ghost btn-sm" hidden title="将全部已知错误标为已读">全部标为已读</button>
               <button type="button" id="btn-logs-refresh" class="btn btn-secondary btn-sm">刷新</button>
             </div>
           </div>
@@ -408,6 +409,7 @@
                 <span id="smtp-status-tag" class="badge badge-muted">未加载</span>
               </div>
               <div id="smtp-settings-body" class="settings-body"></div>
+              <div id="email-templates" class="email-templates" hidden></div>
             </div>
 
             <div id="settings-proxy" class="panel settings-card" data-settings-panel="proxy" hidden>

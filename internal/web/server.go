@@ -133,6 +133,9 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/v1/settings/general", s.handleGetGeneral)
 	s.mux.HandleFunc("PUT /api/v1/settings/general", s.handlePutGeneral)
+	s.mux.HandleFunc("GET /api/v1/settings/email-templates", s.handleGetTemplates)
+	s.mux.HandleFunc("PUT /api/v1/settings/email-templates", s.handlePutTemplates)
+	s.mux.HandleFunc("POST /api/v1/settings/email-templates/preview", s.handlePreviewTemplate)
 	s.mux.HandleFunc("GET /api/v1/settings/smtp", s.handleGetSMTP)
 	s.mux.HandleFunc("PUT /api/v1/settings/smtp", s.handlePutSMTP)
 	s.mux.HandleFunc("POST /api/v1/settings/smtp/test", s.handleTestSMTP)

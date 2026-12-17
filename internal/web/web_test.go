@@ -1386,11 +1386,11 @@ func TestSMTPConfigAndTestEmail(t *testing.T) {
 		t.Fatalf("GET smtp = %d, want 200", rec.Code)
 	}
 	dto := decodeBody[model.SMTPSettingsDTO](t, rec)
-	if dto.Configured || dto.PasswordSet || dto.Host != "" || len(dto.EnvLocked) != 7 {
+	if dto.TestCooldownS != 10 || dto.Configured || dto.PasswordSet || dto.Host != "" || len(dto.EnvLocked) != 7 {
 		t.Fatalf("initial SMTP DTO = %+v", dto)
 	}
 
-	// Testing before configuring returns 400 ok:false and consumes the 1/min slot.
+	// Testing before configuring returns 400 ok:false and consumes the default cooldown slot.
 	rec = f.request(http.MethodPost, "/api/v1/settings/smtp/test", nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("POST smtp test before config = %d, want 400 (%s)", rec.Code, rec.Body.String())
@@ -1406,7 +1406,7 @@ func TestSMTPConfigAndTestEmail(t *testing.T) {
 	if rec.Header().Get("Retry-After") == "" {
 		t.Error("429 response missing Retry-After")
 	}
-	if limited := decodeBody[rateLimitResponse](t, rec); limited.Error != "测试发信限频 1 次/分钟" || limited.RetryAt == "" {
+	if limited := decodeBody[rateLimitResponse](t, rec); !strings.Contains(limited.Error, "10 秒") || limited.RetryAt == "" {
 		t.Fatalf("smtp rate limit body = %+v", limited)
 	}
 	f.clock.Advance(61 * time.Second)
@@ -1513,17 +1513,17 @@ func TestSMTPConfigAndTestEmail(t *testing.T) {
 		t.Fatal("SMTP server did not receive the test message")
 	}
 
-	// Second test within a minute is rate limited with retry_at and Retry-After.
+	// Second test within the default cooldown is rate limited with retry_at and Retry-After.
 	rec = f.request(http.MethodPost, "/api/v1/settings/smtp/test", nil)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("immediate second test email = %d, want 429", rec.Code)
 	}
-	if got := rec.Header().Get("Retry-After"); got != "60" {
-		t.Errorf("Retry-After = %q, want 60", got)
+	if got := rec.Header().Get("Retry-After"); got != "10" {
+		t.Errorf("Retry-After = %q, want 10", got)
 	}
 	limited := decodeBody[rateLimitResponse](t, rec)
-	wantRetry := f.clock.Now().Add(time.Minute).UTC().Format(time.RFC3339)
-	if limited.Error != "测试发信限频 1 次/分钟" || limited.RetryAt != wantRetry {
+	wantRetry := f.clock.Now().Add(10 * time.Second).UTC().Format(time.RFC3339)
+	if !strings.Contains(limited.Error, "10 秒") || limited.RetryAt != wantRetry {
 		t.Fatalf("rate limit body = %+v, want retry_at %s", limited, wantRetry)
 	}
 }
@@ -3486,4 +3486,281 @@ func TestWatchBatchSecurity(t *testing.T) {
 	}
 	check(http.StatusTooManyRequests, withBasicAuth("admin", "wrong"))
 	check(http.StatusTooManyRequests)
+}
+
+func TestProductsETagTracksOnlyNewErrors(t *testing.T) {
+	f := newWebFixture(t, withoutFixture())
+	const path = "/api/v1/products"
+	rec := f.request("GET", path, nil)
+	etag := rec.Header().Get("ETag")
+	if rec.Code != 200 || etag == "" || !strings.Contains(rec.Body.String(), `"latest_error_log_id":0`) {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	for _, level := range []string{"INFO", "WARN", "ERROR", "INFO", "ERROR"} {
+		if err := f.st.InsertSystemLog(t.Context(), model.SystemLog{Level: level, Module: "auth", Message: "test"}); err != nil {
+			t.Fatal(err)
+		}
+		rec = f.request("GET", path, nil, withHeader("If-None-Match", etag))
+		if level == "ERROR" {
+			id, err := f.st.LatestErrorLogID(t.Context())
+			if err != nil || rec.Code != 200 || decodeBody[productsResponse](t, rec).LatestErrorLogID != id || rec.Header().Get("ETag") == etag {
+				t.Fatal(rec.Code, id, err)
+			}
+			etag = rec.Header().Get("ETag")
+			rec = f.request("GET", path, nil, withHeader("If-None-Match", etag))
+		}
+		if rec.Code != 304 || rec.Body.Len() != 0 {
+			t.Fatal(level, rec.Code)
+		}
+	}
+}
+
+const mailTemplatesPath = "/api/v1/settings/email-templates"
+const previewPath = mailTemplatesPath + "/preview"
+const smtpPath = "/api/v1/settings/smtp"
+const smtpTestPath = smtpPath + "/test"
+
+func TestMailEndpointGuards(t *testing.T) {
+	f := newWebFixture(t, withoutFixture())
+	for _, route := range []struct{ method, path string }{{"GET", mailTemplatesPath}, {"PUT", mailTemplatesPath}, {"POST", previewPath}, {"POST", smtpTestPath}, {"PUT", smtpPath}} {
+		check := func(body any, want int, opts ...reqOption) {
+			t.Helper()
+			rec := f.request(route.method, route.path, body, opts...)
+			if rec.Code != want {
+				t.Fatalf("%s %s got %d want %d: %s", route.method, route.path, rec.Code, want, rec.Body)
+			}
+		}
+		check(nil, 401, withoutAuth)
+		if route.method == "GET" {
+			continue
+		}
+		check(nil, 403, withoutOrigin)
+		check(nil, 403, withHeader("Origin", "https://evil.example.org"))
+		check(strings.Repeat(" ", 1<<20)+"{}", 413)
+		for _, input := range []string{`null`, `[]`, `{} {}`, `{"unknown":1}`, `{"scenario":null}`} {
+			check(input, 400)
+		}
+		if route.path != smtpTestPath {
+			check(nil, 400)
+		}
+	}
+	for _, body := range []string{`{"template":null}`, `{"template":""}`, `{"template":"restocked"}`, `{"template":"test","scenario":"test"}`, `{"template":{}}`} {
+		if rec := f.request("POST", smtpTestPath, body); rec.Code != 400 || strings.Contains(rec.Body.String(), "elapsed_ms") {
+			t.Fatal(body, rec.Code, rec.Body)
+		}
+	}
+	for _, body := range []string{`{"templates":null}`, `{"templates":{}}`, `{"templates":{"test":null}}`} {
+		if rec := f.request("PUT", mailTemplatesPath, body); rec.Code != 400 {
+			t.Fatal(body, rec.Code)
+		}
+	}
+	if rows, err := f.st.ListNotifications(t.Context(), "", "", 20); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+	f.handler = NewHandler(f.st, f.eng, f.col, nil, f.cfg)
+	for _, route := range []struct{ method, path string }{{"GET", mailTemplatesPath}, {"PUT", mailTemplatesPath}, {"POST", previewPath}, {"POST", smtpTestPath}} {
+		if rec := f.request(route.method, route.path, nil); rec.Code != 503 {
+			t.Fatal(route, rec.Code)
+		}
+	}
+}
+
+func TestTemplatePreviewContractAndAudit(t *testing.T) {
+	f := newWebFixture(t, withoutFixture())
+	ctx := t.Context()
+	rec := f.request("GET", mailTemplatesPath, nil)
+	settings := decodeBody[notify.TemplateSettings](t, rec)
+	if rec.Code != 200 || len(settings.Defaults) != 4 || len(settings.Templates) != 4 || len(settings.Variables["test"]) != 4 || len(settings.Variables["stock"]) != 18 || len(settings.Variables["alert"]) != 6 || len(settings.Variables["recovery"]) != 5 || len(settings.Allowlist.Attributes) != 5 || len(settings.Allowlist.Attributes["th"]) != 8 || len(settings.Allowlist.DisplayValues) != 6 {
+		t.Fatal("invalid template schema", rec.Body)
+	}
+	for _, tc := range []struct{ kind, scenario, want string }{{"stock", "restocked", "0 → 5"}, {"stock", "sold_out", "5 → 0"}, {"stock", "qty_increased", "2 → 5"}, {"alert", "alert", "fetch_error"}, {"recovery", "recovery", "fetch_error"}, {"test", "test", "测试邮件"}} {
+		draft := settings.Defaults[tc.kind]
+		draft.Subject = "草稿 {{site_name}}"
+		rec = f.request("POST", previewPath, map[string]any{"kind": tc.kind, "scenario": tc.scenario, "template": draft})
+		out := decodeBody[notify.Rendered](t, rec)
+		if rec.Code != 200 || out.Subject != "草稿 GreenCloud" || !strings.Contains(out.Text, tc.want) || !strings.Contains(out.HTML, tc.want) || out.Warnings == nil || len(out.Warnings) != 0 {
+			t.Fatal(tc, rec.Code, out)
+		}
+	}
+	if _, ok, err := f.st.LoadNotificationTemplates(ctx); ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if rows, err := f.st.ListNotifications(ctx, "", "", 20); err != nil || len(rows) != 0 || f.requests.Load() != 0 {
+		t.Fatal(rows, err)
+	}
+	if rows, _, err := f.st.ListSystemLogs(ctx, store.SystemLogFilter{}); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+	bundle := settings.Defaults
+	draft := bundle["stock"]
+	draft.Subject = "  confidential {{foo}}  "
+	draft.Mode = "custom_html"
+	draft.BodyText = ""
+	draft.CustomHTML = `<script>bad()</script><p>private_body {{product_name}}</p><a href="{{order_url}}">购买</a>`
+	bundle["stock"] = draft
+	put := func() *httptest.ResponseRecorder {
+		return f.request("PUT", mailTemplatesPath, map[string]any{"templates": bundle})
+	}
+	rec = put()
+	saved := decodeBody[notify.SavedTemplates](t, rec)
+	if rec.Code != 200 || len(saved.Warnings) != 4 || len(saved.Warnings["stock"]) != 2 || saved.Templates["stock"].Subject != "confidential {{foo}}" || strings.Contains(saved.Templates["stock"].CustomHTML, "script") || !strings.Contains(saved.Templates["stock"].CustomHTML, "{{order_url}}") {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	for kind, warnings := range saved.Warnings {
+		if warnings == nil {
+			t.Fatal(kind, "null warnings")
+		}
+	}
+	bundle["extra"] = draft
+	if rec = put(); rec.Code != 400 {
+		t.Fatal(rec.Code)
+	}
+	delete(bundle, "extra")
+	delete(bundle, "test")
+	if rec = put(); rec.Code != 400 {
+		t.Fatal(rec.Code)
+	}
+	bundle["stock"] = settings.Templates["stock"]
+	bundle["test"] = model.NotificationTemplate{Mode: "invalid"}
+	if rec = put(); rec.Code != 400 {
+		t.Fatal(rec.Code)
+	}
+	got := decodeBody[notify.TemplateSettings](t, f.request("GET", mailTemplatesPath, nil))
+	if got.Templates["stock"] != saved.Templates["stock"] || got.Defaults["stock"] != settings.Templates["stock"] {
+		t.Fatal("partial write or mutated defaults")
+	}
+	rows, _, err := f.st.ListSystemLogs(ctx, store.SystemLogFilter{})
+	if err != nil || len(rows) != 1 || rows[0].Level != "INFO" || rows[0].Module != "notify" || rows[0].Message != "已更新通知邮件模板" {
+		t.Fatal(rows, err)
+	}
+	detail := rows[0].DetailJSON
+	if !strings.Contains(detail, `"event":"notify.templates_updated"`) || !strings.Contains(detail, `"stage":"settings"`) || strings.Contains(detail, "confidential") || strings.Contains(detail, "private_body") || strings.Contains(detail, "foo") {
+		t.Fatal(detail)
+	}
+	if _, err = f.st.DB().Exec(`UPDATE settings SET value_json='{}' WHERE key='notification_templates'`); err != nil {
+		t.Fatal(err)
+	}
+	bundle = settings.Templates
+	if f.request("GET", mailTemplatesPath, nil).Code != 500 || put().Code != 500 {
+		t.Fatal("corrupt settings replaced")
+	}
+}
+
+func TestMailTemplateInputBoundaries(t *testing.T) {
+	f := newWebFixture(t, withoutFixture())
+	base := map[string]any{"mode": "card", "accent_color": "#AAbb00", "subject": strings.Repeat("字", 200), "body_text": strings.Repeat("🙂", 8000), "custom_html": strings.Repeat("字", 10922) + "ab"}
+	check := func(want int) {
+		t.Helper()
+		defaults := notify.DefaultTemplates()
+		data := map[string]any{"stock": base, "alert": defaults["alert"], "test": defaults["test"], "recovery": defaults["recovery"]}
+		for _, rec := range []*httptest.ResponseRecorder{f.request("POST", previewPath, map[string]any{"kind": "stock", "template": base}), f.request("PUT", mailTemplatesPath, map[string]any{"templates": data})} {
+			if rec.Code != want {
+				t.Fatalf("got %d, want %d", rec.Code, want)
+			}
+		}
+	}
+	check(200)
+	for _, tc := range []struct {
+		key   string
+		value any
+	}{
+		{"subject", strings.Repeat("字", 201)}, {"body_text", strings.Repeat("🙂", 8001)}, {"custom_html", strings.Repeat("字", 10923)},
+		{"subject", "\rhello"}, {"subject", "hello\n"}, {"subject", "\t"}, {"subject", "a\u0000b"}, {"subject", " "}, {"subject", nil}, {"body_text", " "}, {"custom_html", nil},
+		{"mode", "html"}, {"accent_color", "#abc"}, {"accent_color", "#1234gg"}, {"unexpected", true},
+	} {
+		old, existed := base[tc.key]
+		base[tc.key] = tc.value
+		check(400)
+		if existed {
+			base[tc.key] = old
+		} else {
+			delete(base, tc.key)
+		}
+	}
+	base["mode"] = "custom_html"
+	base["custom_html"] = " \n "
+	check(400)
+	for _, scenario := range []any{"alert", "", nil, "became_unmetered", 1} {
+		rec := f.request("POST", previewPath, map[string]any{"kind": "stock", "template": notify.DefaultTemplates()["stock"], "scenario": scenario})
+		if rec.Code != 400 {
+			t.Fatal(scenario, rec.Code)
+		}
+	}
+}
+
+func TestSMTPDynamicCooldownAndSavedSelections(t *testing.T) {
+	srv := startTestSMTPServer(t)
+	f := newWebFixture(t, withoutFixture(), withMailerOptions(notify.WithTLSConfig(srv.tlsConfig)))
+	host, portStr, err := net.SplitHostPort(srv.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := map[string]any{"host": host, "port": port, "tls_mode": "implicit_tls", "from": "a@example.org", "to": "b@example.org"}
+	for _, value := range []any{-1, 301, 0.1, "10", nil} {
+		in["test_cooldown_seconds"] = value
+		if rec := f.request("PUT", smtpPath, in); rec.Code != 400 {
+			t.Fatal(value, rec.Code)
+		}
+	}
+	for _, sec := range []int{300, 0, 17} {
+		in["test_cooldown_seconds"] = sec
+		for range 2 {
+			rec := f.request("PUT", smtpPath, in)
+			if rec.Code != 200 || decodeBody[model.SMTPSettingsDTO](t, rec).TestCooldownS != sec || decodeBody[model.SMTPSettingsDTO](t, f.request("GET", smtpPath, nil)).TestCooldownS != sec {
+				t.Fatal(sec, rec.Body)
+			}
+			delete(in, "test_cooldown_seconds")
+		}
+	}
+	bundle := notify.DefaultTemplates()
+	for k, v := range bundle {
+		v.Subject = "已保存 " + k
+		bundle[k] = v
+	}
+	if rec := f.request("PUT", mailTemplatesPath, map[string]any{"templates": bundle}); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	start := f.clock.Now()
+	for i, kind := range []string{"test", "test", "test", "stock", "alert", "recovery"} {
+		var body any = map[string]string{"template": kind}
+		if i == 0 {
+			body = nil
+		}
+		if i == 1 {
+			f.clock.Advance(15450 * time.Millisecond)
+			rec := f.request("POST", smtpTestPath, `{"template":"stock"}`)
+			if rec.Code != 429 || rec.Header().Get("Retry-After") != "2" || decodeBody[rateLimitResponse](t, rec).RetryAt != start.Add(17*time.Second).UTC().Format(time.RFC3339) {
+				t.Fatal(rec.Code, rec.Body)
+			}
+			in["test_cooldown_seconds"] = 0
+			if rec = f.request("PUT", smtpPath, in); rec.Code != 200 {
+				t.Fatal(rec.Code, rec.Body)
+			}
+			body = `{}`
+		}
+		rec := f.request("POST", smtpTestPath, body)
+		if rec.Code != 200 || !decodeBody[testEmailResponse](t, rec).OK {
+			t.Fatal(kind, rec.Code, rec.Body)
+		}
+		select {
+		case <-srv.messages:
+		case <-time.After(time.Second):
+			t.Fatal("no SMTP message")
+		}
+		n, err := f.st.GetNotification(t.Context(), int64(i+1))
+		want, trigger := "已保存 "+kind, kind
+		if kind != "test" {
+			want = "[测试] " + want
+		}
+		if kind == "stock" {
+			trigger = "restocked"
+		}
+		if err != nil || n.Category != "test" || n.Subject != want || n.Status != "accepted" || !strings.Contains(n.PayloadJSON, `"trigger_type":"`+trigger+`"`) {
+			t.Fatal(kind, n, err)
+		}
+	}
 }

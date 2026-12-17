@@ -125,3 +125,16 @@ func TestWatchBatchDetailProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestTemplateAuditProjection(t *testing.T) {
+	fields := map[string]any{"subject": "sensitive", "body_text": "sensitive", "custom_html": "<b>sensitive</b>", "variables": "sensitive", "password": "sensitive"}
+	detail, err := json.Marshal(BuildDetailV1("notify.templates_updated", "settings", "", "", "", fields))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := NormalizeDetailForAPI(string(detail))
+	filtered, err := json.Marshal(got)
+	if err != nil || strings.Contains(string(filtered), "sensitive") || got["event"] != "notify.templates_updated" || got["stage"] != "settings" {
+		t.Fatal(string(filtered), err)
+	}
+}

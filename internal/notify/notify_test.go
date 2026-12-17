@@ -380,16 +380,16 @@ func TestSettingsAndTestMail(t *testing.T) {
 	if err != nil || !bytes.Equal(ct, ct2) || !bytes.Equal(nonce, nonce2) || s.Password != f.input.Password {
 		t.Fatal("password not preserved")
 	}
-	if _, _, err := f.m.SendTestEmail(ctx); err != nil {
+	if _, _, err := f.m.SendTestEmail(ctx, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if _, retry, err := f.m.SendTestEmail(ctx); !errors.Is(err, ErrTestRateLimited) || retry == nil || !retry.Equal(f.now.Add(time.Minute)) {
+	if _, retry, err := f.m.SendTestEmail(ctx, "test"); !errors.Is(err, ErrTestRateLimited) || retry == nil || !retry.Equal(f.now.Add(10*time.Second)) {
 		t.Fatal(err, retry)
 	}
 	f.drain("accepted")
 	f.now = f.now.Add(time.Minute)
 	f.m.allowPrivate = false
-	if _, _, err := f.m.SendTestEmail(ctx); err == nil || !strings.Contains(err.Error(), "private") {
+	if _, _, err := f.m.SendTestEmail(ctx, "test"); err == nil || !strings.Contains(err.Error(), "private") {
 		t.Fatal(err)
 	}
 	in.ClearPassword = true
@@ -457,7 +457,7 @@ func TestSMTPProxyPolicy(t *testing.T) {
 			if _, err := p.Create(ctx, proxypool.Input{Scheme: "http", Host: addr.IP.String(), Port: addr.Port, Enabled: true}); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := f.m.SendTestEmail(ctx); err != nil || hits.Load() != 0 {
+			if _, _, err := f.m.SendTestEmail(ctx, "test"); err != nil || hits.Load() != 0 {
 				t.Fatal("direct", err, hits.Load())
 			}
 			if err := p.SavePolicy(ctx, model.ProxyPolicy{SMTPUseProxy: true}); err != nil {
@@ -465,12 +465,12 @@ func TestSMTPProxyPolicy(t *testing.T) {
 			}
 			f.now = f.now.Add(time.Minute)
 			f.m.allowPrivate = false
-			if _, _, err := f.m.SendTestEmail(ctx); err != nil || hits.Load() != 1 {
+			if _, _, err := f.m.SendTestEmail(ctx, "test"); err != nil || hits.Load() != 1 {
 				t.Fatal("tunnel", err, hits.Load())
 			}
 			f.m.tlsConfig.RootCAs = x509.NewCertPool()
 			f.now = f.now.Add(time.Minute)
-			if _, _, err := f.m.SendTestEmail(ctx); err == nil || hits.Load() != 2 {
+			if _, _, err := f.m.SendTestEmail(ctx, "test"); err == nil || hits.Load() != 2 {
 				t.Fatal("untrusted certificate accepted", err)
 			}
 			logs, _, err := f.st.ListSystemLogs(ctx, store.SystemLogFilter{Module: "notify"})

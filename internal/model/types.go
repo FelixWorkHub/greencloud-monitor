@@ -339,13 +339,14 @@ type FetchRun struct {
 
 // SMTPSettings holds resolved SMTP configuration (internal use; Password is never returned by API).
 type SMTPSettings struct {
-	Host     string   `json:"host"`
-	Port     int      `json:"port"`
-	TLSMode  string   `json:"tls_mode"`
-	Username string   `json:"username"`
-	Password string   `json:"-"`
-	From     string   `json:"from"`
-	To       []string `json:"to"`
+	TestCooldownS int      `json:"test_cooldown_seconds"`
+	Host          string   `json:"host"`
+	Port          int      `json:"port"`
+	TLSMode       string   `json:"tls_mode"`
+	Username      string   `json:"username"`
+	Password      string   `json:"-"`
+	From          string   `json:"from"`
+	To            []string `json:"to"`
 }
 
 // IsConfigured reports whether the minimum required SMTP fields are present.
@@ -355,6 +356,7 @@ func (s SMTPSettings) IsConfigured() bool {
 
 // SMTPSettingsDTO is the masked API representation of SMTP settings.
 type SMTPSettingsDTO struct {
+	TestCooldownS   int             `json:"test_cooldown_seconds"`
 	Host            string          `json:"host"`
 	Port            int             `json:"port"`
 	TLSMode         string          `json:"tls_mode"`
@@ -501,4 +503,35 @@ type SystemLog struct {
 	Module     string `json:"module"`
 	Message    string `json:"message"`
 	DetailJSON string `json:"detail_json"`
+}
+
+type NotificationTemplate struct {
+	Mode        string `json:"mode"`
+	AccentColor string `json:"accent_color"`
+	Subject     string `json:"subject"`
+	BodyText    string `json:"body_text"`
+	CustomHTML  string `json:"custom_html"`
+}
+
+type NotificationTemplates map[string]NotificationTemplate
+
+// Reject null strings and unknown keys both at the API boundary and in storage.
+func (t *NotificationTemplate) UnmarshalJSON(raw []byte) error {
+	var fields map[string]*string
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	var v NotificationTemplate
+	allowed := map[string]*string{"mode": &v.Mode, "accent_color": &v.AccentColor, "subject": &v.Subject, "body_text": &v.BodyText, "custom_html": &v.CustomHTML}
+	for key, value := range fields {
+		if allowed[key] == nil || value == nil {
+			return errors.New("invalid notification template field")
+		}
+		*allowed[key] = *value
+	}
+	if fields == nil {
+		return errors.New("expected notification template")
+	}
+	*t = v
+	return nil
 }

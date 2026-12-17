@@ -554,3 +554,75 @@ func TestPageOrderFiltersAndSnapshot(t *testing.T) {
 		t.Fatal("page read leaked transaction")
 	}
 }
+
+func TestErrorWatermarkAtRetentionLimit(t *testing.T) {
+	s := openTest(t, "")
+	exec(t, s, `WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+	INSERT INTO system_logs(created_at,level,module,message) SELECT n,'INFO','system','ok' FROM seq`)
+	for _, want := range []int64{0, 9999} {
+		samples := 50
+		if want > 0 {
+			samples = 1000 // Fast primary-key lookups can take less than a Windows clock tick.
+			exec(t, s, `UPDATE system_logs SET module='auth',level='ERROR',created_at=0 WHERE id=?`, want)
+		}
+		start := time.Now()
+		for range samples {
+			id, err := s.LatestErrorLogID(t.Context())
+			must(t, err)
+			if id != want {
+				t.Fatalf("watermark %d, want %d", id, want)
+			}
+		}
+		avg := time.Since(start) / time.Duration(samples)
+		t.Logf("10000 rows, latest ERROR id %d, mean query latency %s", want, avg)
+		if avg > 100*time.Millisecond {
+			t.Fatalf("watermark query too slow: %s", avg)
+		}
+	}
+}
+
+func TestLegacySMTPAndTemplateSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.db")
+	s := openTest(t, path)
+	ctx := t.Context()
+	for _, legacy := range []bool{false, true} {
+		if legacy {
+			exec(t, s, `INSERT INTO settings(key,value_json,updated_at) VALUES('smtp','{"to":["a@example.com"]}',1)`)
+		}
+		cfg, _, _, ok, err := s.LoadSMTPSettings(ctx)
+		must(t, err)
+		if cfg.TestCooldownS != 10 || ok != legacy {
+			t.Fatal(cfg, ok)
+		}
+	}
+	for _, sec := range []int{300, 10, 0} {
+		must(t, s.SaveSMTPSettings(ctx, model.SMTPSettings{TestCooldownS: sec}, []byte("cipher"), []byte("nonce"), 2))
+		cfg, _, _, _, err := s.LoadSMTPSettings(ctx)
+		must(t, err)
+		if cfg.TestCooldownS != sec {
+			t.Fatal(cfg)
+		}
+	}
+	if _, ok, err := s.LoadNotificationTemplates(ctx); ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	bundle := model.NotificationTemplates{}
+	for _, key := range []string{"stock", "alert", "recovery", "test"} {
+		bundle[key] = model.NotificationTemplate{Mode: "text", Subject: key, BodyText: "hello", AccentColor: "#0123ab"}
+	}
+	for _, ms := range []int64{3, 4} {
+		must(t, s.SaveNotificationTemplates(ctx, bundle, ms))
+	}
+	must(t, s.Close())
+	s = openTest(t, path)
+	var version, ms int
+	must(t, s.DB().QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version))
+	must(t, s.DB().QueryRow(`SELECT updated_at FROM settings WHERE key='notification_templates'`).Scan(&ms))
+	got, ok, err := s.LoadNotificationTemplates(ctx)
+	must(t, err)
+	cfg, ct, nonce, _, err := s.LoadSMTPSettings(ctx)
+	must(t, err)
+	if version != 3 || ms != 4 || !ok || !reflect.DeepEqual(got, bundle) || cfg.TestCooldownS != 0 || string(ct) != "cipher" || string(nonce) != "nonce" {
+		t.Fatal(version, ms, got, cfg)
+	}
+}

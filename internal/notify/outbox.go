@@ -157,10 +157,13 @@ func (m *Mailer) deliverWithDetails(ctx context.Context, id int64, fields map[st
 		if n.MessageID == "" {
 			n.MessageID = "<" + rand.Text() + "@greencloud-monitor.local>"
 		}
-		msg, renderErr := m.render(s, n, p)
+		msg, renderErr := m.render(ctx, s, &n, p)
 		if renderErr != nil {
 			n.Status = model.NotifStatusFailed
 			n.LastError = "邮件生成失败"
+			if errors.Is(renderErr, ErrSettingsStorage) {
+				return ErrSettingsStorage, m.finish(ctx, n, fields)
+			}
 			return errors.New(n.LastError), m.finish(ctx, n, fields)
 		}
 		err = m.send(ctx, s, msg, fields)
@@ -266,25 +269,41 @@ func deliveryDetail(event, cause string, fields map[string]any) map[string]any {
 	return syslog.BuildDetailV1("notify."+event, stage, code, cause, hint, fields)
 }
 
-func (m *Mailer) SendTestEmail(ctx context.Context) (int64, *time.Time, error) {
+func (m *Mailer) SendTestEmail(ctx context.Context, templateKind string) (int64, *time.Time, error) {
 	now := m.now()
+	p, err := sample(templateKind, "", now)
+	if err != nil {
+		return 0, nil, err
+	}
+	s, _, _, _, err := m.st.LoadSMTPSettings(ctx)
+	if err != nil || s.TestCooldownS < 0 || s.TestCooldownS > 300 {
+		return 0, nil, ErrSettingsStorage
+	}
 	var id int64
 	var retryAt *time.Time
-	data, _ := json.Marshal(model.NotificationPayload{TriggerType: "test", ObservedAt: now.UnixMilli()})
-	err := m.st.WithTx(ctx, func(tx *sql.Tx) error {
-		var last *int64
-		if err := tx.QueryRowContext(ctx, `SELECT max(created_at) FROM notification_logs WHERE category='test'`).Scan(&last); err != nil {
-			return err
-		}
-		if last != nil && now.UnixMilli() < *last+time.Minute.Milliseconds() {
-			retryAt = new(time.UnixMilli(*last).Add(time.Minute))
-			return ErrTestRateLimited
+	data, _ := json.Marshal(p)
+	err = m.st.WithTx(ctx, func(tx *sql.Tx) error {
+		if s.TestCooldownS > 0 {
+			var last *int64
+			if err := tx.QueryRowContext(ctx, `SELECT max(created_at) FROM notification_logs WHERE category='test'`).Scan(&last); err != nil {
+				return err
+			}
+			if last != nil {
+				until := *last + int64(s.TestCooldownS)*1000
+				if now.UnixMilli() < until {
+					retryAt = new(time.UnixMilli(until))
+					return ErrTestRateLimited
+				}
+			}
 		}
 		return tx.QueryRowContext(ctx, `INSERT INTO notification_logs(category,dedupe_key,subject,payload_json,status,lease_until,created_at)
  VALUES('test',?,'[绿云监控] 测试邮件',?,'sending',?,?) RETURNING id`, "test:"+rand.Text(), string(data), now.Add(lease).UnixMilli(), now.UnixMilli()).Scan(&id)
 	})
 	if err != nil {
-		return 0, retryAt, err
+		if errors.Is(err, ErrTestRateLimited) {
+			return 0, retryAt, err
+		}
+		return 0, nil, ErrSettingsStorage
 	}
 	start := time.Now()
 	fields := map[string]any{"notification_id": id, "category": "test"}
@@ -301,7 +320,7 @@ func (m *Mailer) SendTestEmail(ctx context.Context) (int64, *time.Time, error) {
 		m.log.Info(ctx, model.LogModNotify, "SMTP 服务器已接收测试邮件", deliveryDetail("test", "", fields))
 	}
 	if dbErr != nil {
-		return elapsed, nil, dbErr
+		return elapsed, nil, ErrSettingsStorage
 	}
 	return elapsed, nil, sendErr
 }

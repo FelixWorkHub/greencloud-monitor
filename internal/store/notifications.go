@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"greencloud-monitor/internal/model"
 )
@@ -58,6 +59,7 @@ func (s *Store) SaveSMTPSettings(ctx context.Context, settings model.SMTPSetting
 }
 
 func (s *Store) LoadSMTPSettings(ctx context.Context) (settings model.SMTPSettings, ciphertext, nonce []byte, exists bool, err error) {
+	settings.TestCooldownS = 10 // Missing row or legacy JSON. Explicit zero disables throttling.
 	var raw []byte
 	err = s.db.QueryRowContext(ctx, `SELECT value_json,ciphertext,nonce FROM settings WHERE key='smtp'`).Scan(&raw, &ciphertext, &nonce)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -68,4 +70,38 @@ func (s *Store) LoadSMTPSettings(ctx context.Context) (settings model.SMTPSettin
 	}
 	err = json.Unmarshal(raw, &settings)
 	return settings, ciphertext, nonce, true, err
+}
+
+func (s *Store) LoadNotificationTemplates(ctx context.Context) (model.NotificationTemplates, bool, error) {
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key='notification_templates'`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var templates model.NotificationTemplates
+	err = json.Unmarshal(raw, &templates)
+	return templates, true, err
+}
+
+func (s *Store) SaveNotificationTemplates(ctx context.Context, templates model.NotificationTemplates, updatedAt int64) error {
+	raw, err := json.Marshal(templates)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO settings(key,value_json,updated_at) VALUES('notification_templates',?,?)
+		ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`, string(raw), updatedAt)
+	return err
+}
+
+// Read only the live branding value, including from older, partial general settings.
+func (s *Store) NotificationSiteName(ctx context.Context) (string, error) {
+	var name string
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(json_extract(value_json,'$.site_name'),'') FROM settings WHERE key=?`, generalSettingsKey).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && strings.TrimSpace(name) == "" {
+		return model.DefaultSiteName, nil
+	}
+	return strings.TrimSpace(name), err
 }

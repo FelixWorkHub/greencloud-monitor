@@ -121,11 +121,12 @@ type statsDTO struct {
 }
 
 type productsResponse struct {
-	ServerTime     string       `json:"server_time"`
-	SMTPConfigured bool         `json:"smtp_configured"`
-	Source         sourceDTO    `json:"source"`
-	Stats          statsDTO     `json:"stats"`
-	Products       []productDTO `json:"products"`
+	LatestErrorLogID int64        `json:"latest_error_log_id"`
+	ServerTime       string       `json:"server_time"`
+	SMTPConfigured   bool         `json:"smtp_configured"`
+	Source           sourceDTO    `json:"source"`
+	Stats            statsDTO     `json:"stats"`
+	Products         []productDTO `json:"products"`
 }
 
 type eventDTO struct {
@@ -593,12 +594,18 @@ func (s *Server) handleListProducts(w http.ResponseWriter, r *http.Request) {
 		products = append(products, toProductDTO(it, stale))
 	}
 
+	latestErrorID, err := s.st.LatestErrorLogID(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "cannot load error watermark")
+		return
+	}
 	resp := productsResponse{
-		ServerTime:     "",
-		SMTPConfigured: s.mailer != nil && s.mailer.IsConfigured(ctx),
-		Source:         source,
-		Stats:          stats,
-		Products:       products,
+		LatestErrorLogID: latestErrorID,
+		ServerTime:       "",
+		SMTPConfigured:   s.mailer != nil && s.mailer.IsConfigured(ctx),
+		Source:           source,
+		Stats:            stats,
+		Products:         products,
 	}
 	canonical, err := json.Marshal(resp)
 	if err != nil {
@@ -906,13 +913,13 @@ func (s *Server) handlePutSMTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in notify.SaveSMTPInput
-	if err := decodeJSON(w, r, &in); err != nil {
+	if err := decodeMailRequest(w, r, &in, false); err != nil {
 		writeDecodeError(w, err)
 		return
 	}
 	dto, err := s.mailer.SaveSMTPSettings(r.Context(), in)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeMailError(w, err)
 		return
 	}
 	if s.log != nil {
@@ -929,7 +936,15 @@ func (s *Server) handleTestSMTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "mailer unavailable")
 		return
 	}
-	elapsedMS, retryAt, err := s.mailer.SendTestEmail(r.Context())
+	var req struct {
+		Template string `json:"template"`
+	}
+	req.Template = "test"
+	if err := decodeMailRequest(w, r, &req, true); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	elapsedMS, retryAt, err := s.mailer.SendTestEmail(r.Context(), req.Template)
 	if err == nil {
 		writeJSON(w, http.StatusOK, testEmailResponse{
 			OK:        true,
@@ -939,11 +954,13 @@ func (s *Server) handleTestSMTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, notify.ErrTestRateLimited) {
-		if retryAt == nil {
-			t := s.now().Add(time.Minute)
-			retryAt = &t
-		}
-		writeRateLimited(w, s.now(), *retryAt, "测试发信限频 1 次/分钟")
+		now := s.now()
+		seconds := max(1, int(math.Ceil(retryAt.Sub(now).Seconds())))
+		writeRateLimited(w, now, *retryAt, "测试发信冷却中，请在 "+strconv.Itoa(seconds)+" 秒后重试")
+		return
+	}
+	if errors.Is(err, notify.ErrInvalidTemplate) || errors.Is(err, notify.ErrSettingsStorage) {
+		writeMailError(w, err)
 		return
 	}
 	status := http.StatusBadGateway

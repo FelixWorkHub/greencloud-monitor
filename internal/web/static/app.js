@@ -127,6 +127,73 @@
     { key: 'custom', label: '自定义 SMTP', host: '', port: 0, tls_mode: '', note: '手动填写', tls: '自定义' }
   ];
 
+  var SMTP_TEST_TEMPLATES = [
+    { value: 'test', label: '连通测试邮件' },
+    { value: 'stock', label: '模拟库存补货' },
+    { value: 'alert', label: '模拟监控异常' },
+    { value: 'recovery', label: '模拟异常恢复' }
+  ];
+
+  var LOGS_SEEN_ERROR_KEY = 'greencloud.logsSeenErrorId';
+  var MAX_SAFE_INT = 9007199254740991;
+
+  var TEMPLATE_KINDS = ['stock', 'alert', 'recovery', 'test'];
+  var TEMPLATE_KIND_LABELS = {
+    stock: '库存变动',
+    alert: '监控异常',
+    recovery: '异常恢复',
+    test: '连通测试'
+  };
+  var TEMPLATE_MODES = [
+    { value: 'card', label: '精致卡片' },
+    { value: 'text', label: '极简纯文本' },
+    { value: 'custom_html', label: '自定义 HTML' }
+  ];
+  var TEMPLATE_DEFAULT_ACCENTS = {
+    stock: '#059669',
+    alert: '#e11d48',
+    recovery: '#059669',
+    test: '#18181b'
+  };
+  var TEMPLATE_ACCENT_PRESETS = [
+    { value: '#059669', label: '翠绿' },
+    { value: '#e11d48', label: '玫红' },
+    { value: '#18181b', label: '墨黑' },
+    { value: '#4f46e5', label: '靛蓝' },
+    { value: '#d97706', label: '琥珀' }
+  ];
+  var PREVIEW_SCENARIOS = {
+    stock: [
+      { value: 'restocked', label: '补货' },
+      { value: 'sold_out', label: '已售罄' },
+      { value: 'qty_increased', label: '库存增加' }
+    ],
+    alert: [{ value: 'alert', label: '监控异常' }],
+    recovery: [{ value: 'recovery', label: '异常恢复' }],
+    test: [{ value: 'test', label: '连通测试' }]
+  };
+  var TEMPLATE_RULE_ROWS = [
+    {
+      kind: '库存变动',
+      text: '库存达到监控门槛时提醒补货。首次已达标可按规则立即提醒。同一规则、机型和本轮有货状态去重。库存增加、已售罄、从售罄变为未标余量按各自开关和版本去重。库存增加还要满足规则冷却，默认 1800 秒。发送前复核有效性，超过 15 分钟的库存提醒过期。'
+    },
+    {
+      kind: '监控异常',
+      text: '遇到验证或访问受限、限流、页面结构异常，或常规采集连续失败至少 3 次时按故障类型告警。同一监控源和故障码 24 小时内去重。'
+    },
+    {
+      kind: '异常恢复',
+      text: '已记录异常后连续两次健康采集，发送一次恢复通知并注明原故障类型。'
+    },
+    {
+      kind: '连通测试',
+      text: '仅手动触发，四种测试共用测试冷却。模拟邮件记录在测试类别，不消耗正式通知的去重额度。预览不会发送邮件。'
+    }
+  ];
+  var TEMPLATE_SECURITY_TEXT = '变量插入 HTML 时会自动转义，系统会移除白名单外的标签、属性和样式。建议用表格与内联样式排版，仅使用 HTTPS 链接。不同邮件客户端的显示可能有差异。';
+  var TEMPLATE_RETRY_NOTE = '临时投递失败后按 15、60、180 秒重试。回执不明最多自动补发确认一次，请核对收件箱。';
+  var ACCENT_HEX_RE = /^#[0-9a-fA-F]{6}$/;
+
   var DEFAULT_WATCH = {
     enabled: false,
     min_qty: 1,
@@ -946,6 +1013,46 @@
     smtpResult: null,
     smtpPasswordSet: false,
     smtpTestCooldownUntil: 0,
+    smtpTestStartedAt: 0,
+    smtpTestTemplate: 'test',
+    logsSeenErrorId: readStoredLogsSeenErrorId(),
+    logsMaxErrorId: 0,
+    logsMaxAnyId: 0,
+    templates: {
+      loaded: false,
+      loading: false,
+      error: '',
+      loadSeq: 0,
+      saveSeq: 0,
+      saving: false,
+      snapshot: null,
+      defaults: null,
+      variables: null,
+      html_allowlist: null,
+      drafts: null,
+      kind: 'stock',
+      warnings: { stock: [], alert: [], recovery: [], test: [] },
+      warningsStale: { stock: false, alert: false, recovery: false, test: false },
+      fieldError: null,
+      lastField: null,
+      rulesOpen: false,
+      varsOpen: false,
+      allowlistOpen: false,
+      preview: {
+        open: false,
+        kind: 'stock',
+        scenario: 'restocked',
+        format: 'html',
+        width: 'desktop',
+        loading: false,
+        error: '',
+        result: null,
+        seq: 0,
+        template: null,
+        refs: null,
+        triggerEl: null
+      }
+    },
     modal: { open: false, triggerEl: null, dirtyCheck: null, onClose: null },
     confirm: { open: false, triggerEl: null, onCancel: null },
     pendingViewOpts: null,
@@ -1020,6 +1127,7 @@
     dom.btnResume = $id('btn-resume');
     dom.navDotProducts = $id('nav-dot-products');
     dom.navDotLogs = $id('nav-dot-logs');
+    dom.navPillLogs = document.querySelector('.nav-pill[data-view="logs"]');
     dom.banners = $id('banners');
     dom.kpiGrid = $id('kpi-grid');
     dom.filterQ = $id('filter-q');
@@ -1072,6 +1180,7 @@
     dom.btnClearLogQ = $id('btn-clear-log-q');
     dom.logsAutoRefresh = $id('logs-autorefresh');
     dom.logsAutoDot = $id('logs-auto-dot');
+    dom.btnLogsMarkRead = $id('btn-logs-mark-read');
     dom.btnLogsRefresh = $id('btn-logs-refresh');
     dom.logList = $id('log-list');
     dom.logsCappedNote = $id('logs-capped-note');
@@ -1084,6 +1193,7 @@
     dom.sourceSettingsBody = $id('source-settings-body');
     dom.smtpStatusTag = $id('smtp-status-tag');
     dom.smtpSettingsBody = $id('smtp-settings-body');
+    dom.emailTemplates = $id('email-templates');
     dom.btnProxyAdd = $id('btn-proxy-add');
     dom.btnProxyTestAll = $id('btn-proxy-test-all');
     dom.proxyPolicyBar = $id('proxy-policy-bar');
@@ -1483,7 +1593,7 @@
     state.modal.onClose = (opts && opts.onClose) || null;
     root.replaceChildren();
     var dialog = el('div', {
-      'class': 'modal-dialog' + ((opts && opts.narrow) ? ' is-narrow' : '') + ((opts && opts.proxyModal) ? ' is-proxy-modal' : ''),
+      'class': 'modal-dialog' + ((opts && opts.narrow) ? ' is-narrow' : '') + ((opts && opts.proxyModal) ? ' is-proxy-modal' : '') + ((opts && opts.previewModal) ? ' is-preview-modal' : ''),
       role: 'dialog',
       'aria-modal': 'true',
       'aria-label': (opts && opts.label) || '对话框'
@@ -1735,6 +1845,9 @@
   function applyData(data) {
     if (!data || typeof data !== 'object') return;
     state.data = data;
+    if (Object.prototype.hasOwnProperty.call(data, 'latest_error_log_id')) {
+      recordKnownErrorId(data.latest_error_log_id);
+    }
     var st = parseTs(data.server_time);
     state.clockOffset = st !== null ? st - Date.now() : 0;
     state.lastSyncAt = Date.now();
@@ -2958,19 +3071,135 @@
     updateNavDots();
   }
 
+  /* ---- M10: unread error watermark ---- */
+
+  function parseNonNegSafeInt(raw) {
+    if (typeof raw === 'number') {
+      if (isFinite(raw) && Math.floor(raw) === raw && raw >= 0 && raw <= MAX_SAFE_INT) return raw;
+      return null;
+    }
+    if (typeof raw !== 'string') return null;
+    var s = raw.trim();
+    if (!/^\d+$/.test(s)) return null;
+    var n = Number(s);
+    if (!isFinite(n) || Math.floor(n) !== n || n < 0 || n > MAX_SAFE_INT) return null;
+    return n;
+  }
+
+  function readStoredLogsSeenErrorId() {
+    try {
+      var raw = window.localStorage.getItem(LOGS_SEEN_ERROR_KEY);
+      var n = parseNonNegSafeInt(raw);
+      return n === null ? 0 : n;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  function persistLogsSeenErrorId(val) {
+    try {
+      window.localStorage.setItem(LOGS_SEEN_ERROR_KEY, String(val));
+    } catch (e) { /* keep the in-memory watermark for this session */ }
+  }
+
+  function advanceLogsSeenErrorId(candidate) {
+    var n = parseNonNegSafeInt(candidate);
+    if (n === null || n <= state.logsSeenErrorId) return false;
+    state.logsSeenErrorId = n;
+    persistLogsSeenErrorId(n);
+    updateNavDots();
+    return true;
+  }
+
+  function logEntryId(item) {
+    if (!item || typeof item !== 'object') return null;
+    return parseNonNegSafeInt(item.id);
+  }
+
+  function recordKnownLogs(list) {
+    if (!Array.isArray(list)) return;
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      var id = logEntryId(item);
+      if (id === null) continue;
+      if (id > state.logsMaxAnyId) state.logsMaxAnyId = id;
+      if (String(item.level || '').toUpperCase() === 'ERROR' && id > state.logsMaxErrorId) {
+        state.logsMaxErrorId = id;
+      }
+    }
+  }
+
+  function recordKnownErrorId(candidate) {
+    var n = parseNonNegSafeInt(candidate);
+    if (n !== null && n > state.logsMaxErrorId) state.logsMaxErrorId = n;
+  }
+
+  function updateLogsMarkReadButton() {
+    var btn = dom.btnLogsMarkRead || $id('btn-logs-mark-read');
+    if (!btn) return;
+    btn.hidden = !(state.logsMaxErrorId > state.logsSeenErrorId);
+  }
+
+  function confirmLogsReadFromPage(items) {
+    if (state.view !== 'logs') return;
+    if (document.visibilityState !== 'visible') return;
+    if (!Array.isArray(items)) return;
+    var maxErr = 0;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it) continue;
+      var id = logEntryId(it);
+      if (id === null) continue;
+      if (String(it.level || '').toUpperCase() === 'ERROR' && id > maxErr) maxErr = id;
+    }
+    if (maxErr > state.logsSeenErrorId) {
+      advanceLogsSeenErrorId(maxErr);
+    }
+    updateNavDots();
+  }
+
+  function markAllLogsRead() {
+    var maxId = Math.max(state.logsSeenErrorId, state.logsMaxErrorId, state.logsMaxAnyId);
+    var lg = state.logs;
+    var lists = [lg.items || [], lg.pending || []];
+    for (var l = 0; l < lists.length; l++) {
+      for (var i = 0; i < lists[l].length; i++) {
+        var id = logEntryId(lists[l][i]);
+        if (id !== null && id > maxId) maxId = id;
+      }
+    }
+    if (maxId > state.logsSeenErrorId) {
+      state.logsSeenErrorId = maxId;
+      persistLogsSeenErrorId(maxId);
+    }
+    updateNavDots();
+    if (dom.btnLogsRefresh && typeof dom.btnLogsRefresh.focus === 'function') {
+      try { dom.btnLogsRefresh.focus(); } catch (e) { /* ignore */ }
+    }
+  }
+
   function updateNavDots() {
     if (dom.navDotProducts) {
       var stats = state.data ? computeStats(state.data) : { in_stock: 0 };
       dom.navDotProducts.hidden = !(stats.in_stock > 0);
     }
+    var unread = state.logsMaxErrorId > state.logsSeenErrorId;
     if (dom.navDotLogs) {
-      var hasErr = false;
-      var items = state.logs.items || [];
-      for (var i = 0; i < Math.min(items.length, 20); i++) {
-        if (items[i] && String(items[i].level).toUpperCase() === 'ERROR') { hasErr = true; break; }
-      }
-      dom.navDotLogs.hidden = !hasErr;
+      dom.navDotLogs.hidden = !unread;
     }
+    if (dom.navPillLogs) {
+      if (unread) {
+        var tip = '有未读错误，最新错误 #' + state.logsMaxErrorId;
+        dom.navPillLogs.title = tip;
+        if (dom.navDotLogs) dom.navDotLogs.title = tip;
+        dom.navPillLogs.setAttribute('aria-label', '系统日志，有未读错误');
+      } else {
+        dom.navPillLogs.removeAttribute('title');
+        if (dom.navDotLogs) dom.navDotLogs.removeAttribute('title');
+        dom.navPillLogs.removeAttribute('aria-label');
+      }
+    }
+    updateLogsMarkReadButton();
   }
 
   function updateCountdown() {
@@ -5490,7 +5719,7 @@
    * Source actions: manual refresh (429 countdown + 202 run polling) & resume
    * ---------------------------------------------------------------------- */
 
-  function retryAfterSecondsFrom(err) {
+  function retryAfterSecondsFrom(err, fallbackSec) {
     var body = err && err.body;
     if (body) {
       if (typeof body.retry_after_seconds === 'number' && isFinite(body.retry_after_seconds) && body.retry_after_seconds > 0) {
@@ -5513,6 +5742,9 @@
           if (s > 0) return s;
         }
       }
+    }
+    if (typeof fallbackSec === 'number' && isFinite(fallbackSec) && fallbackSec > 0) {
+      return Math.max(1, Math.ceil(fallbackSec));
     }
     return 30;
   }
@@ -6695,7 +6927,50 @@
       .then(function () {
         state.smtpLoading = false;
         renderSmtpSettings();
+        updateTemplateRulesCooldownNote();
       });
+  }
+
+  function savedSmtpCooldownSeconds() {
+    var s = state.smtp;
+    if (s && typeof s.test_cooldown_seconds === 'number' && isFinite(s.test_cooldown_seconds)) {
+      var n = Math.floor(s.test_cooldown_seconds);
+      return n >= 0 ? n : 10;
+    }
+    return 10;
+  }
+
+  function smtpCooldownHintText() {
+    var n = savedSmtpCooldownSeconds();
+    return n > 0 ? ('每 ' + n + ' 秒可发送一次测试邮件') : '测试邮件不限频';
+  }
+
+  function updateSmtpTestNote() {
+    var note = $id('smtp-test-note');
+    if (!note) return;
+    var parts = ['测试邮件使用已保存的配置和模板（' + smtpCooldownHintText() + '）'];
+    if (state.smtpDirty) parts.push('当前有未保存的修改，请先点击「保存配置」');
+    note.textContent = parts.join('；') + '。';
+  }
+
+  function recomputeSmtpTestCooldown() {
+    var secs = savedSmtpCooldownSeconds();
+    if (secs <= 0) {
+      state.smtpTestCooldownUntil = 0;
+      return;
+    }
+    if (state.smtpTestStartedAt) {
+      state.smtpTestCooldownUntil = state.smtpTestStartedAt + secs * 1000;
+    }
+  }
+
+  function applyLocalSmtpCooldownAfterSend() {
+    var secs = savedSmtpCooldownSeconds();
+    if (secs <= 0 || !state.smtpTestStartedAt) {
+      state.smtpTestCooldownUntil = 0;
+      return;
+    }
+    state.smtpTestCooldownUntil = state.smtpTestStartedAt + secs * 1000;
   }
 
   function renderSmtpResult(box) {
@@ -6730,20 +7005,23 @@
 
   function updateSmtpTestCooldown() {
     var btn = $id('btn-smtp-test');
-    if (!btn) return;
-    if (state.smtpTesting) {
-      btn.disabled = true;
-      btn.textContent = '发送中…';
-      return;
+    var sel = $id('smtp-test-template');
+    if (btn) {
+      if (state.smtpTesting) {
+        btn.disabled = true;
+        btn.textContent = '发送中…';
+      } else {
+        var cd = smtpCooldownRemaining();
+        if (cd > 0) {
+          btn.disabled = true;
+          btn.textContent = '冷却 ' + cd + 's';
+        } else {
+          btn.disabled = !!state.smtpSaving;
+          btn.textContent = '发送测试邮件';
+        }
+      }
     }
-    var cd = smtpCooldownRemaining();
-    if (cd > 0) {
-      btn.disabled = true;
-      btn.textContent = '冷却 ' + cd + 's';
-    } else {
-      btn.disabled = !!state.smtpSaving;
-      btn.textContent = '发送测试邮件';
-    }
+    if (sel) sel.disabled = !!state.smtpTesting || !!state.smtpSaving;
   }
 
   function renderSmtpSettings() {
@@ -6777,7 +7055,10 @@
       dom.smtpStatusTag.textContent = s.configured ? '已配置' : '未配置';
     }
 
-    function markDirty() { state.smtpDirty = true; }
+    function markDirty() {
+      state.smtpDirty = true;
+      updateSmtpTestNote();
+    }
 
     function fieldWrap(fieldKey, labelText, control, opts) {
       var o = opts || {};
@@ -6814,12 +7095,10 @@
     var presetEntries = [];
     function syncPresetActive() {
       var curHost = hostInput.value.trim().toLowerCase();
-      var curPort = parseInt(portInput.value, 10);
-      var curTls = tlsSelect.value;
       var knownMatch = false;
       presetEntries.forEach(function (entry) {
         if (entry.preset.key === 'custom') return;
-        var m = (entry.preset.host === curHost && entry.preset.port === curPort && entry.preset.tls_mode === curTls);
+        var m = entry.preset.host === curHost;
         entry.btn.classList.toggle('is-active', m);
         entry.btn.setAttribute('aria-pressed', m ? 'true' : 'false');
         if (m) knownMatch = true;
@@ -6912,8 +7191,15 @@
     });
     clearPassInput.addEventListener('change', markDirty);
     hostInput.addEventListener('input', syncPresetActive);
-    portInput.addEventListener('input', syncPresetActive);
-    tlsSelect.addEventListener('change', syncPresetActive);
+    tlsSelect.addEventListener('change', function () {
+      if (!locked.port) {
+        var curPortRaw = portInput.value.trim();
+        if (curPortRaw === '465' || curPortRaw === '587') {
+          portInput.value = tlsSelect.value === 'starttls' ? '587' : '465';
+        }
+      }
+      markDirty();
+    });
 
     var formGrid = el('div', { 'class': 'form-grid' },
       fieldWrap('host', 'SMTP 主机', hostInput, {
@@ -6951,6 +7237,39 @@
     );
     if (clearPassWrap) formGrid.appendChild(clearPassWrap);
 
+    /* ---- Test cooldown (seconds) ---- */
+    var savedCooldown = savedSmtpCooldownSeconds();
+    var cooldownInput = el('input', {
+      type: 'number',
+      id: 'smtp-test-cooldown',
+      'class': 'input smtp-cooldown-input',
+      min: '0',
+      max: '300',
+      step: '1',
+      inputmode: 'numeric',
+      autocomplete: 'off',
+      'aria-describedby': 'smtp-test-cooldown-hint smtp-test-cooldown-error'
+    });
+    cooldownInput.value = String(savedCooldown);
+    var cooldownError = el('div', { id: 'smtp-test-cooldown-error', 'class': 'field-error', role: 'alert', hidden: true });
+    var cooldownField = el('div', { 'class': 'form-field is-full smtp-cooldown-field' },
+      el('div', { 'class': 'field-label-row' },
+        el('label', { 'class': 'field-label', for: 'smtp-test-cooldown', text: '测试邮件冷却（秒）' })
+      ),
+      cooldownInput,
+      cooldownError,
+      el('div', { 'class': 'field-hint', id: 'smtp-test-cooldown-hint', text: '0 表示不限频，默认 10 秒' })
+    );
+    cooldownInput.addEventListener('input', function () {
+      markDirty();
+      clearSmtpCooldownError();
+    });
+    cooldownInput.addEventListener('change', function () {
+      markDirty();
+      clearSmtpCooldownError();
+    });
+    formGrid.appendChild(cooldownField);
+
     var resultBox = el('div', { id: 'smtp-result', 'class': 'smtp-receipt', hidden: true });
     renderSmtpResult(resultBox);
 
@@ -6962,6 +7281,24 @@
       disabled: !!state.smtpSaving || !!state.smtpTesting,
       onclick: function (ev) { saveSmtpSettings(ev.currentTarget); }
     });
+
+    var testTemplateSelect = el('select', {
+      id: 'smtp-test-template',
+      'class': 'select select-sm smtp-test-template-select',
+      'aria-label': '测试模板'
+    });
+    SMTP_TEST_TEMPLATES.forEach(function (opt) {
+      testTemplateSelect.appendChild(el('option', { value: opt.value, text: opt.label }));
+    });
+    var curTestTemplate = TEMPLATE_KINDS.indexOf(state.smtpTestTemplate) !== -1 ? state.smtpTestTemplate : 'test';
+    state.smtpTestTemplate = curTestTemplate;
+    testTemplateSelect.value = curTestTemplate;
+    testTemplateSelect.addEventListener('change', function () {
+      var v = testTemplateSelect.value;
+      state.smtpTestTemplate = TEMPLATE_KINDS.indexOf(v) !== -1 ? v : 'test';
+      updateSmtpTestNote();
+    });
+
     var testBtn = el('button', {
       type: 'button',
       id: 'btn-smtp-test',
@@ -6970,6 +7307,11 @@
       disabled: !!state.smtpSaving || !!state.smtpTesting || smtpCooldownRemaining() > 0,
       onclick: function (ev) { testSmtp(ev.currentTarget); }
     });
+    var testGroup = el('div', { 'class': 'smtp-test-group' },
+      el('label', { 'class': 'sr-only', for: 'smtp-test-template', text: '测试模板' }),
+      testTemplateSelect,
+      testBtn
+    );
 
     var extraHints = [];
     if (s.allow_private_net) {
@@ -6980,7 +7322,8 @@
       extraHints.push(el('div', { 'class': 'field-hint', text: '标记为「ENV 锁定」的字段由环境变量提供，界面不可修改。' }));
     }
 
-    var actions = el('div', { 'class': 'actions-row' }, saveBtn, testBtn);
+    var actions = el('div', { 'class': 'actions-row smtp-actions-row' }, saveBtn, testGroup);
+    var testNote = el('div', { id: 'smtp-test-note', 'class': 'field-hint', role: 'status' });
 
     dom.smtpSettingsBody.appendChild(el('div', { 'class': 'settings-section' },
       el('div', { 'class': 'section-title', text: '快捷邮局预设' }),
@@ -6989,12 +7332,36 @@
       formGrid,
       extraHints,
       actions,
-      el('div', { 'class': 'field-hint', text: '「发送测试邮件」使用已保存的配置，限频 1 次/分钟；修改配置后请先点击「保存配置」。' }),
+      testNote,
       resultBox
     ));
 
     syncPresetActive();
     updateSmtpTestCooldown();
+    updateSmtpTestNote();
+  }
+
+  function showSmtpCooldownError(msg) {
+    var errEl = $id('smtp-test-cooldown-error');
+    var inputEl = $id('smtp-test-cooldown');
+    if (errEl) {
+      errEl.textContent = msg;
+      errEl.hidden = false;
+    }
+    if (inputEl) {
+      inputEl.classList.add('is-invalid');
+      try { inputEl.focus(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function clearSmtpCooldownError() {
+    var errEl = $id('smtp-test-cooldown-error');
+    var inputEl = $id('smtp-test-cooldown');
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = '';
+    }
+    if (inputEl) inputEl.classList.remove('is-invalid');
   }
 
   function saveSmtpSettings(btn) {
@@ -7007,7 +7374,9 @@
     var clearEl = $id('smtp-clear-pass');
     var fromEl = $id('smtp-from');
     var toEl = $id('smtp-to');
+    var cooldownEl = $id('smtp-test-cooldown');
     if (!hostEl || !portEl || !tlsEl || !fromEl || !toEl) return;
+    clearSmtpCooldownError();
 
     var host = hostEl.value.trim();
     var port = parseInt(portEl.value, 10);
@@ -7031,6 +7400,19 @@
       }
     }
 
+    var cooldownRaw = cooldownEl ? cooldownEl.value.trim() : '';
+    if (cooldownRaw === '' || !/^\d+$/.test(cooldownRaw)) {
+      showSmtpCooldownError('请输入 0–300 之间的整数（0 表示不限频）');
+      toast('测试邮件冷却必须为 0–300 之间的整数', 'warning');
+      return;
+    }
+    var cooldownSec = parseInt(cooldownRaw, 10);
+    if (!isFinite(cooldownSec) || cooldownSec < 0 || cooldownSec > 300) {
+      showSmtpCooldownError('测试邮件冷却需在 0–300 之间');
+      toast('测试邮件冷却必须为 0–300 之间的整数', 'warning');
+      return;
+    }
+
     var payload = {
       host: host,
       port: port,
@@ -7039,13 +7421,16 @@
       password: password,
       clear_password: clearPassword,
       from: from,
-      to: toList.join(',')
+      to: toList.join(','),
+      test_cooldown_seconds: cooldownSec
     };
 
     state.smtpSaving = true;
     var testBtn = $id('btn-smtp-test');
+    var testSel = $id('smtp-test-template');
     if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
     if (testBtn) testBtn.disabled = true;
+    if (testSel) testSel.disabled = true;
 
     api('/api/v1/settings/smtp', { method: 'PUT', body: payload })
       .then(function (res) {
@@ -7054,15 +7439,18 @@
         state.smtpDirty = false;
         state.smtpSaving = false;
         state.smtpResult = null;
+        recomputeSmtpTestCooldown();
         if (state.data) state.data.smtp_configured = !!state.smtp.configured;
         toast('SMTP 配置已保存', 'success');
         renderSmtpSettings();
+        updateTemplateRulesCooldownNote();
         renderHeader();
         renderBanners();
       }, function (err) {
         state.smtpSaving = false;
         if (btn) { btn.disabled = false; btn.textContent = '保存配置'; }
-        if (testBtn) testBtn.disabled = false;
+        updateSmtpTestCooldown();
+        updateSmtpTestNote();
         toast(err.message || '保存 SMTP 配置失败', 'error');
       });
   }
@@ -7073,12 +7461,20 @@
       updateSmtpTestCooldown();
       return;
     }
+    var selEl = $id('smtp-test-template');
+    var templateKind = selEl && TEMPLATE_KINDS.indexOf(selEl.value) !== -1 ? selEl.value : state.smtpTestTemplate;
+    if (TEMPLATE_KINDS.indexOf(templateKind) === -1) templateKind = 'test';
+    state.smtpTestTemplate = templateKind;
+
     state.smtpTesting = true;
+    state.smtpTestStartedAt = serverNow();
+    state.smtpTestCooldownUntil = 0;
     if (btn) { btn.disabled = true; btn.textContent = '发送中…'; }
     var saveBtn = $id('btn-smtp-save');
     if (saveBtn) saveBtn.disabled = true;
+    updateSmtpTestCooldown();
 
-    api('/api/v1/settings/smtp/test', { method: 'POST' })
+    api('/api/v1/settings/smtp/test', { method: 'POST', body: { template: templateKind } })
       .then(function (res) {
         var body = res.body || {};
         if (body.ok === false) {
@@ -7099,17 +7495,20 @@
           };
           toast('测试邮件已发送，请检查收件箱（含垃圾箱）', 'success');
         }
+        applyLocalSmtpCooldownAfterSend();
       }, function (err) {
         if (err.status === 429) {
-          var secs = retryAfterSecondsFrom(err);
+          var fallback = savedSmtpCooldownSeconds();
+          var secs = retryAfterSecondsFrom(err, fallback > 0 ? fallback : 1);
           state.smtpTestCooldownUntil = serverNow() + secs * 1000;
           var retryAt = err.body && err.body.retry_at;
           state.smtpResult = {
             kind: 'warn',
-            text: '测试发信过于频繁（限频 1 次/分钟）：' + (err.message || '请稍后再试') +
-              (retryAt ? '。可重试时间：' + parseRetryAt(retryAt) : '')
+            text: '测试邮件冷却中：' + (err.message || '请稍后再试') +
+              (retryAt ? '。可重试时间：' + parseRetryAt(retryAt) : '') +
+              '（约 ' + secs + ' 秒后）'
           };
-          toast('测试发信过于频繁，请 ' + secs + ' 秒后再试', 'warning');
+          toast('测试邮件冷却中，请 ' + secs + ' 秒后再试', 'warning');
         } else if (err.body && err.body.ok === false) {
           var b = err.body;
           state.smtpResult = {
@@ -7119,6 +7518,7 @@
               '：' + (b.error || err.message || '未知错误')
           };
           toast('测试邮件发送失败', 'error');
+          applyLocalSmtpCooldownAfterSend();
         } else {
           state.smtpResult = { kind: 'error', text: '测试发送失败：' + (err.message || '请求失败') };
           toast(err.message || '测试邮件发送失败', 'error');
@@ -7131,6 +7531,1398 @@
         if (box) renderSmtpResult(box);
         updateSmtpTestCooldown();
       });
+  }
+
+  /* ------------------------------------------------------------------------
+   * M10 — Notification templates editor & sandboxed preview
+   * ---------------------------------------------------------------------- */
+
+  function cloneTemplate(src) {
+    var t = (src && typeof src === 'object') ? src : {};
+    return {
+      mode: (t.mode === 'text' || t.mode === 'custom_html') ? t.mode : 'card',
+      accent_color: typeof t.accent_color === 'string' ? t.accent_color : '',
+      subject: typeof t.subject === 'string' ? t.subject : '',
+      body_text: typeof t.body_text === 'string' ? t.body_text : '',
+      custom_html: typeof t.custom_html === 'string' ? t.custom_html : ''
+    };
+  }
+
+  function cloneTemplateMap(src) {
+    var out = {};
+    TEMPLATE_KINDS.forEach(function (k) {
+      out[k] = cloneTemplate(src && src[k]);
+    });
+    return out;
+  }
+
+  function normalizeTemplateMap(raw, fallback) {
+    if (!raw || typeof raw !== 'object') return null;
+    var out = {};
+    for (var i = 0; i < TEMPLATE_KINDS.length; i++) {
+      var k = TEMPLATE_KINDS[i];
+      if (!raw[k] || typeof raw[k] !== 'object') return null;
+      out[k] = cloneTemplate(raw[k]);
+      if (!out[k].accent_color) {
+        out[k].accent_color = (fallback && fallback[k] && fallback[k].accent_color) || TEMPLATE_DEFAULT_ACCENTS[k];
+      }
+    }
+    return out;
+  }
+
+  function templateEqual(a, b) {
+    if (!a || !b) return false;
+    return a.mode === b.mode &&
+      a.accent_color === b.accent_color &&
+      a.subject === b.subject &&
+      a.body_text === b.body_text &&
+      a.custom_html === b.custom_html;
+  }
+
+  function isKindDirty(kind) {
+    var t = state.templates;
+    if (!t.drafts || !t.snapshot) return false;
+    return !templateEqual(t.drafts[kind], t.snapshot[kind]);
+  }
+
+  function anyTemplateDirty() {
+    for (var i = 0; i < TEMPLATE_KINDS.length; i++) {
+      if (isKindDirty(TEMPLATE_KINDS[i])) return true;
+    }
+    return false;
+  }
+
+  function currentTemplateDraft() {
+    var t = state.templates;
+    if (!t.drafts) return null;
+    return t.drafts[t.kind] || null;
+  }
+
+  function utf8ByteLength(str) {
+    var s = typeof str === 'string' ? str : '';
+    if (typeof TextEncoder !== 'undefined') {
+      try { return new TextEncoder().encode(s).length; } catch (e) { /* fall through */ }
+    }
+    var bytes = 0;
+    for (var i = 0; i < s.length; i++) {
+      var code = s.charCodeAt(i);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xD800 && code <= 0xDBFF) {
+        bytes += 4;
+        i++;
+      } else bytes += 3;
+    }
+    return bytes;
+  }
+
+  function dedupeWarnings(arr) {
+    var out = [];
+    var seen = {};
+    if (!Array.isArray(arr)) return out;
+    for (var i = 0; i < arr.length; i++) {
+      var w = arr[i];
+      if (typeof w !== 'string') continue;
+      var s = w.trim();
+      if (!s || seen[s]) continue;
+      seen[s] = true;
+      out.push(s);
+    }
+    return out;
+  }
+
+  function updateTemplateRulesCooldownNote() {
+    var note = $id('et-rules-cooldown-note');
+    if (!note) return;
+    note.textContent = '测试邮件冷却沿用上方已保存设置：' + smtpCooldownHintText() + '（0 表示不限频）。';
+  }
+
+  function loadEmailTemplates(force) {
+    var t = state.templates;
+    if (t.loading) {
+      renderEmailTemplates();
+      return;
+    }
+    if (!force && t.loaded && anyTemplateDirty()) {
+      renderEmailTemplates();
+      return;
+    }
+    var wasLoaded = t.loaded;
+    t.loading = true;
+    t.error = '';
+    var seq = ++t.loadSeq;
+    renderEmailTemplates();
+    api('/api/v1/settings/email-templates').then(function (res) {
+      if (seq !== t.loadSeq) return;
+      var body = res.body || {};
+      var snap = normalizeTemplateMap(body.templates, body.defaults);
+      var defs = normalizeTemplateMap(body.defaults, null);
+      if (!snap) {
+        t.loading = false;
+        t.error = '服务端返回的邮件模板数据格式异常';
+        renderEmailTemplates();
+        return;
+      }
+      var preserveDrafts = wasLoaded && anyTemplateDirty();
+      t.snapshot = snap;
+      t.defaults = defs || cloneTemplateMap(snap);
+      t.variables = (body.variables && typeof body.variables === 'object') ? body.variables : {};
+      t.html_allowlist = (body.html_allowlist && typeof body.html_allowlist === 'object') ? body.html_allowlist : null;
+      if (!preserveDrafts) {
+        t.drafts = cloneTemplateMap(snap);
+        t.warnings = { stock: [], alert: [], recovery: [], test: [] };
+        t.warningsStale = { stock: false, alert: false, recovery: false, test: false };
+        t.fieldError = null;
+        t.lastField = null;
+      }
+      if (TEMPLATE_KINDS.indexOf(t.kind) === -1) t.kind = 'stock';
+      t.loaded = true;
+      t.loading = false;
+      t.error = '';
+      renderEmailTemplates();
+    }, function (err) {
+      if (seq !== t.loadSeq) return;
+      t.loading = false;
+      t.error = (err && err.message) || '加载邮件模板失败';
+      renderEmailTemplates();
+    });
+  }
+
+  function getTemplateFieldEl(field) {
+    if (field === 'subject') return $id('et-subject');
+    if (field === 'body_text') return $id('et-body-text');
+    if (field === 'custom_html') return $id('et-custom-html');
+    return null;
+  }
+
+  function templateFieldVisible(field) {
+    var draft = currentTemplateDraft();
+    if (!draft) return false;
+    if (field === 'subject') return true;
+    if (field === 'body_text') return true;
+    if (field === 'custom_html') return draft.mode === 'custom_html';
+    return false;
+  }
+
+  function rememberTemplateField(field, input) {
+    if (!input) return;
+    var start = input.selectionStart;
+    var end = input.selectionEnd;
+    if (typeof start !== 'number') start = input.value.length;
+    if (typeof end !== 'number') end = start;
+    state.templates.lastField = {
+      kind: state.templates.kind,
+      field: field,
+      start: start,
+      end: end
+    };
+  }
+
+  function syncDraftFromDom() {
+    var draft = currentTemplateDraft();
+    if (!draft) return;
+    var subj = $id('et-subject');
+    var body = $id('et-body-text');
+    var html = $id('et-custom-html');
+    var accent = $id('et-accent-color');
+    if (subj) draft.subject = subj.value;
+    if (body) draft.body_text = body.value;
+    if (html) draft.custom_html = html.value;
+    if (accent) draft.accent_color = accent.value;
+  }
+
+  function syncAccentUI() {
+    if (!dom.emailTemplates) return;
+    var input = $id('et-accent-color');
+    var swatch = $id('et-accent-swatch');
+    if (!input) return;
+    var val = input.value;
+    var valid = ACCENT_HEX_RE.test(val);
+    if (swatch) swatch.style.backgroundColor = valid ? val : 'transparent';
+    $all('.et-accent-preset', dom.emailTemplates).forEach(function (btn) {
+      var active = valid && String(btn.getAttribute('data-accent') || '').toLowerCase() === val.toLowerCase();
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function updateTemplateCounters() {
+    var draft = currentTemplateDraft();
+    if (!draft) return;
+    var subj = $id('et-subject');
+    var body = $id('et-body-text');
+    var html = $id('et-custom-html');
+    var subjCount = $id('et-subject-count');
+    if (subjCount) {
+      var sc = runeCount(subj ? subj.value : draft.subject);
+      subjCount.textContent = sc + ' / 200';
+      subjCount.classList.toggle('is-over', sc > 200);
+    }
+    var bodyCount = $id('et-body-count');
+    if (bodyCount) {
+      var bc = runeCount(body ? body.value : draft.body_text);
+      bodyCount.textContent = bc + ' / 8000';
+      bodyCount.classList.toggle('is-over', bc > 8000);
+    }
+    var htmlCount = $id('et-html-count');
+    if (htmlCount) {
+      var hb = utf8ByteLength(html ? html.value : draft.custom_html);
+      htmlCount.textContent = hb + ' / 32768';
+      htmlCount.classList.toggle('is-over', hb > 32768);
+    }
+    syncAccentUI();
+  }
+
+  function showTemplateFieldError(field, message) {
+    state.templates.fieldError = { kind: state.templates.kind, field: field, message: message };
+    var map = { subject: 'et-subject-error', body_text: 'et-body-error', custom_html: 'et-html-error', accent_color: 'et-accent-error' };
+    var errEl = map[field] ? $id(map[field]) : null;
+    var input = getTemplateFieldEl(field) || (field === 'accent_color' ? $id('et-accent-color') : null);
+    if (errEl) {
+      errEl.textContent = message;
+      errEl.hidden = false;
+    }
+    if (input) {
+      input.classList.add('is-invalid');
+      try { input.focus(); } catch (e) { /* ignore */ }
+      if (typeof input.scrollIntoView === 'function') {
+        try { input.scrollIntoView({ block: 'center' }); } catch (e2) { /* ignore */ }
+      }
+    } else {
+      var general = $id('et-error');
+      if (general) {
+        general.textContent = (TEMPLATE_KIND_LABELS[state.templates.kind] || '') + '：' + message;
+        general.hidden = false;
+      }
+    }
+  }
+
+  function clearTemplateFieldError(field) {
+    var t = state.templates;
+    if (t.fieldError && t.fieldError.kind === t.kind && (!field || t.fieldError.field === field)) {
+      t.fieldError = null;
+    }
+    if (!field) return;
+    var map = { subject: 'et-subject-error', body_text: 'et-body-error', custom_html: 'et-html-error', accent_color: 'et-accent-error' };
+    if (!map[field]) return;
+    var errEl = $id(map[field]);
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = '';
+    }
+    var input = getTemplateFieldEl(field) || (field === 'accent_color' ? $id('et-accent-color') : null);
+    if (input) input.classList.remove('is-invalid');
+  }
+
+  function updateKindPills() {
+    if (!dom.emailTemplates) return;
+    var t = state.templates;
+    $all('[data-et-kind]', dom.emailTemplates).forEach(function (btn) {
+      var k = btn.getAttribute('data-et-kind');
+      if (TEMPLATE_KINDS.indexOf(k) === -1) return;
+      var active = k === t.kind;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      var dirty = isKindDirty(k);
+      var warns = (t.warnings[k] && t.warnings[k].length) ? t.warnings[k].length : 0;
+      var meta = btn.querySelector('.et-kind-meta');
+      if (meta) {
+        meta.replaceChildren();
+        if (dirty) {
+          meta.appendChild(el('span', { 'class': 'et-kind-flag et-kind-dirty', text: '未保存' }));
+        }
+        if (warns) {
+          var wIcon = el('span', { 'class': 'et-kind-flag et-kind-warn', 'aria-hidden': 'true' });
+          var ic = svgIcon('alert');
+          if (ic) wIcon.appendChild(ic);
+          wIcon.appendChild(document.createTextNode(String(warns)));
+          meta.appendChild(wIcon);
+        }
+      }
+      var desc = TEMPLATE_KIND_LABELS[k] || k;
+      var extras = [];
+      if (dirty) extras.push('有未保存的修改');
+      if (warns) extras.push('有 ' + warns + ' 条清洗警告');
+      btn.setAttribute('aria-label', extras.length ? desc + '（' + extras.join('，') + '）' : desc);
+      if (extras.length) btn.title = desc + '：' + extras.join('，');
+      else btn.removeAttribute('title');
+    });
+  }
+
+  function updateTemplateIndicators() {
+    var statusEl = $id('email-templates-status');
+    if (statusEl) {
+      var dirty = anyTemplateDirty();
+      statusEl.className = 'badge ' + (dirty ? 'badge-warn' : 'badge-muted');
+      statusEl.textContent = dirty ? '有未保存的修改' : '已保存';
+    }
+    updateKindPills();
+  }
+
+  function renderEditorWarnings() {
+    var box = $id('et-warnings');
+    if (!box) return;
+    var t = state.templates;
+    var kind = t.kind;
+    var items = dedupeWarnings(t.warnings[kind] || []);
+    box.replaceChildren();
+    if (!items.length) {
+      box.hidden = true;
+      box.className = 'et-warnings';
+      return;
+    }
+    var stale = !!t.warningsStale[kind];
+    box.hidden = false;
+    box.className = 'et-warnings' + (stale ? ' is-stale' : '');
+    var head = el('div', { 'class': 'et-warnings-title' });
+    var iconWrap = el('span', { 'class': 'et-warnings-icon', 'aria-hidden': 'true' });
+    var ic = svgIcon('alert');
+    if (ic) iconWrap.appendChild(ic);
+    head.appendChild(iconWrap);
+    head.appendChild(el('span', {
+      text: stale ? '上次预览/保存返回的警告（内容已修改，请重新预览）' : '预览/保存返回的清洗与占位符警告'
+    }));
+    box.appendChild(head);
+    var ul = el('ul', { 'class': 'et-warnings-list' });
+    items.forEach(function (w) { ul.appendChild(el('li', { text: w })); });
+    box.appendChild(ul);
+    if (stale) {
+      box.appendChild(el('div', { 'class': 'et-warnings-stale-note', text: '模板已修改，请重新点击「预览效果」或「保存模板」以更新清洗结果。' }));
+    }
+  }
+
+  function onTemplateDraftEdited() {
+    var t = state.templates;
+    var kind = t.kind;
+    if (t.warnings[kind] && t.warnings[kind].length) {
+      t.warningsStale[kind] = true;
+    }
+    var general = $id('et-error');
+    if (general && !general.hidden) {
+      general.hidden = true;
+      general.textContent = '';
+    }
+    updateTemplateIndicators();
+    renderEditorWarnings();
+  }
+
+  function insertTemplateVariable(name) {
+    if (typeof name !== 'string' || !name) return;
+    var t = state.templates;
+    var kind = t.kind;
+    var draft = currentTemplateDraft();
+    if (!draft) return;
+    var token = '{{' + name + '}}';
+    var lf = t.lastField;
+    var field = 'subject';
+    var input = null;
+    if (lf && lf.kind === kind && templateFieldVisible(lf.field)) {
+      input = getTemplateFieldEl(lf.field);
+      if (input) field = lf.field;
+    }
+    if (!input) {
+      field = 'subject';
+      input = getTemplateFieldEl('subject');
+    }
+    if (!input) return;
+    var val = input.value;
+    var start;
+    var end;
+    if (lf && lf.kind === kind && lf.field === field) {
+      start = lf.start;
+      end = lf.end;
+      if (typeof start !== 'number' || start < 0 || start > val.length) start = val.length;
+      if (typeof end !== 'number' || end < start || end > val.length) end = start;
+    } else {
+      start = val.length;
+      end = val.length;
+    }
+    var next = val.slice(0, start) + token + val.slice(end);
+    input.value = next;
+    draft[field] = next;
+    var pos = start + token.length;
+    clearTemplateFieldError(field);
+    updateTemplateCounters();
+    onTemplateDraftEdited();
+    try {
+      input.focus();
+      if (typeof input.setSelectionRange === 'function') input.setSelectionRange(pos, pos);
+    } catch (e) { /* ignore */ }
+    t.lastField = { kind: kind, field: field, start: pos, end: pos };
+  }
+
+  function selectTemplateKind(kind) {
+    if (TEMPLATE_KINDS.indexOf(kind) === -1) return;
+    if (state.templates.kind === kind) return;
+    syncDraftFromDom();
+    state.templates.kind = kind;
+    state.templates.fieldError = null;
+    state.templates.lastField = null;
+    renderEmailTemplates();
+    var btn = dom.emailTemplates ? dom.emailTemplates.querySelector('[data-et-kind="' + kind + '"]') : null;
+    if (btn) {
+      try { btn.focus(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function selectTemplateMode(mode) {
+    if (mode !== 'card' && mode !== 'text' && mode !== 'custom_html') return;
+    syncDraftFromDom();
+    var draft = currentTemplateDraft();
+    if (!draft || draft.mode === mode) return;
+    draft.mode = mode;
+    state.templates.fieldError = null;
+    var lf = state.templates.lastField;
+    if (lf && lf.field === 'custom_html' && mode !== 'custom_html') state.templates.lastField = null;
+    var kind = state.templates.kind;
+    if (state.templates.warnings[kind] && state.templates.warnings[kind].length) {
+      state.templates.warningsStale[kind] = true;
+    }
+    renderEmailTemplates();
+    var btn = dom.emailTemplates ? dom.emailTemplates.querySelector('[data-et-mode="' + mode + '"]') : null;
+    if (btn) {
+      try { btn.focus(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function loadDefaultTemplateHtml() {
+    var t = state.templates;
+    var kind = t.kind;
+    var def = t.defaults && t.defaults[kind];
+    var area = $id('et-custom-html');
+    var draft = currentTemplateDraft();
+    if (!def || !area || !draft) return;
+    var starter = typeof def.custom_html === 'string' ? def.custom_html : '';
+    function applyStarter() {
+      var areaNow = $id('et-custom-html');
+      var draftNow = currentTemplateDraft();
+      if (!areaNow || !draftNow) return;
+      areaNow.value = starter;
+      draftNow.custom_html = starter;
+      clearTemplateFieldError('custom_html');
+      updateTemplateCounters();
+      onTemplateDraftEdited();
+      try { areaNow.focus(); } catch (e) { /* ignore */ }
+    }
+    if (area.value.trim() !== '' && area.value !== starter) {
+      openConfirm({
+        title: '载入默认卡片 HTML？',
+        message: '当前自定义 HTML 源码将被默认起始模板覆盖；此操作不会自动保存，保存前仍可继续编辑。',
+        confirmLabel: '载入默认 HTML',
+        cancelLabel: '取消',
+        onConfirm: applyStarter
+      });
+    } else {
+      applyStarter();
+    }
+  }
+
+  function validateTemplateDraft(kind, tpl) {
+    if (!tpl) return { field: 'subject', message: '模板数据缺失' };
+    var mode = tpl.mode;
+    if (mode !== 'card' && mode !== 'text' && mode !== 'custom_html') {
+      return { field: 'subject', message: '模板模式无效' };
+    }
+    var subject = tpl.subject || '';
+    if (/[\u0000-\u001f\u007f]/.test(subject)) {
+      return { field: 'subject', message: '邮件主题不能包含换行或其他控制字符' };
+    }
+    var trimmedSubj = subject.trim();
+    var subjLen = runeCount(trimmedSubj);
+    if (subjLen < 1) return { field: 'subject', message: '请填写邮件主题' };
+    if (subjLen > 200) return { field: 'subject', message: '邮件主题不能超过 200 个字符（当前 ' + subjLen + '）' };
+    if (!ACCENT_HEX_RE.test(tpl.accent_color || '')) {
+      return { field: 'accent_color', message: '强调色必须为 #RRGGBB 格式（例如 #059669）' };
+    }
+    var body = tpl.body_text || '';
+    var bodyLen = runeCount(body);
+    if (bodyLen > 8000) return { field: 'body_text', message: '正文不能超过 8000 个字符（当前 ' + bodyLen + '）' };
+    if ((mode === 'card' || mode === 'text') && body.trim() === '') {
+      return { field: 'body_text', message: '当前模式下正文为必填项' };
+    }
+    var html = tpl.custom_html || '';
+    var htmlBytes = utf8ByteLength(html);
+    if (htmlBytes > 32768) return { field: 'custom_html', message: '自定义 HTML 不能超过 32768 字节（当前 ' + htmlBytes + ' 字节）' };
+    if (mode === 'custom_html' && html.trim() === '') {
+      return { field: 'custom_html', message: '自定义 HTML 模式下源码不能为空' };
+    }
+    return null;
+  }
+
+  function validateAllTemplateDrafts() {
+    for (var i = 0; i < TEMPLATE_KINDS.length; i++) {
+      var kind = TEMPLATE_KINDS[i];
+      var err = validateTemplateDraft(kind, state.templates.drafts[kind]);
+      if (err) return { kind: kind, field: err.field, message: err.message };
+    }
+    return null;
+  }
+
+  function focusTemplateValidationError(err) {
+    var t = state.templates;
+    var targetKind = err.kind;
+    var tpl = t.drafts[targetKind] || {};
+    var field = err.field;
+    var fieldVisible = true;
+    if (field === 'custom_html' && tpl.mode !== 'custom_html') fieldVisible = false;
+    if (field === 'accent_color' && tpl.mode !== 'card') fieldVisible = false;
+    if (t.kind !== targetKind) {
+      t.kind = targetKind;
+      t.lastField = null;
+      renderEmailTemplates();
+    }
+    if (fieldVisible) {
+      showTemplateFieldError(field, err.message);
+    } else {
+      var ge = $id('et-error');
+      if (ge) {
+        ge.textContent = (TEMPLATE_KIND_LABELS[targetKind] || targetKind) + '：' + err.message;
+        ge.hidden = false;
+        try { ge.scrollIntoView({ block: 'center' }); } catch (e) { /* ignore */ }
+      }
+      var modeBtn = dom.emailTemplates ? dom.emailTemplates.querySelector('[data-et-mode="' + tpl.mode + '"]') : null;
+      if (modeBtn) {
+        try { modeBtn.focus(); } catch (e2) { /* ignore */ }
+      }
+    }
+    toast(err.message, 'warning');
+  }
+
+  function setEmailTemplatesBusy(busy) {
+    if (!dom.emailTemplates) return;
+    $all('input, textarea, select, button', dom.emailTemplates).forEach(function (node) {
+      node.disabled = !!busy;
+    });
+  }
+
+  function saveEmailTemplates(btn) {
+    var t = state.templates;
+    if (t.saving || !t.loaded || !t.drafts) return;
+    syncDraftFromDom();
+    var ge = $id('et-error');
+    if (ge) {
+      ge.hidden = true;
+      ge.textContent = '';
+    }
+    var verr = validateAllTemplateDrafts();
+    if (verr) {
+      focusTemplateValidationError(verr);
+      return;
+    }
+    t.saving = true;
+    var seq = ++t.saveSeq;
+    setEmailTemplatesBusy(true);
+    var saveBtn = $id('btn-et-save');
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = '保存中…';
+    }
+    var payload = { templates: cloneTemplateMap(t.drafts) };
+    api('/api/v1/settings/email-templates', { method: 'PUT', body: payload })
+      .then(function (res) {
+        if (seq !== t.saveSeq) return;
+        var body = res.body || {};
+        var nextSnap = normalizeTemplateMap(body.templates, t.defaults);
+        if (!nextSnap) {
+          t.saving = false;
+          setEmailTemplatesBusy(false);
+          var sb0 = $id('btn-et-save');
+          if (sb0) {
+            sb0.disabled = false;
+            sb0.textContent = '保存模板';
+          }
+          var box0 = $id('et-error');
+          if (box0) {
+            box0.textContent = '保存模板失败：服务端返回的数据格式异常';
+            box0.hidden = false;
+            try { box0.focus(); } catch (e0) { /* ignore */ }
+          }
+          toast('保存模板失败：服务端返回的数据格式异常', 'error');
+          return;
+        }
+        t.snapshot = cloneTemplateMap(nextSnap);
+        t.drafts = cloneTemplateMap(nextSnap);
+        var nextWarn = (body.warnings && typeof body.warnings === 'object') ? body.warnings : {};
+        TEMPLATE_KINDS.forEach(function (k) {
+          t.warnings[k] = dedupeWarnings(nextWarn[k] || []);
+          t.warningsStale[k] = false;
+        });
+        t.saving = false;
+        t.fieldError = null;
+        t.lastField = null;
+        toast('邮件模板已保存', 'success');
+        renderEmailTemplates();
+        var sb = $id('btn-et-save');
+        if (sb) {
+          try { sb.focus(); } catch (e) { /* ignore */ }
+        }
+      }, function (err) {
+        if (seq !== t.saveSeq) return;
+        t.saving = false;
+        setEmailTemplatesBusy(false);
+        var sb2 = $id('btn-et-save');
+        if (sb2) {
+          sb2.disabled = false;
+          sb2.textContent = '保存模板';
+        }
+        var box = $id('et-error');
+        if (box) {
+          box.textContent = '保存模板失败：' + ((err && err.message) || '请求失败');
+          box.hidden = false;
+          try { box.focus(); } catch (e2) { /* ignore */ }
+        }
+        toast((err && err.message) || '保存模板失败', 'error');
+      });
+  }
+
+  function resetCurrentTemplateToDefault() {
+    var t = state.templates;
+    if (!t.loaded || !t.defaults) return;
+    syncDraftFromDom();
+    var kind = t.kind;
+    var def = t.defaults[kind];
+    if (!def) return;
+    var defCopy = cloneTemplate(def);
+    if (templateEqual(t.drafts[kind], defCopy)) {
+      toast('当前草稿已是默认模板', 'info');
+      return;
+    }
+    function applyReset() {
+      var tNow = state.templates;
+      var defNow = tNow.defaults && tNow.defaults[kind];
+      if (!defNow) return;
+      tNow.drafts[kind] = cloneTemplate(defNow);
+      if (tNow.warnings[kind] && tNow.warnings[kind].length) tNow.warningsStale[kind] = true;
+      tNow.fieldError = null;
+      tNow.lastField = null;
+      renderEmailTemplates();
+      toast('已恢复「' + (TEMPLATE_KIND_LABELS[kind] || kind) + '」默认模板（尚未保存）', 'info');
+    }
+    openConfirm({
+      title: '恢复本模板默认？',
+      message: '将用内置默认模板覆盖「' + (TEMPLATE_KIND_LABELS[kind] || kind) + '」的当前草稿，此操作不会自动保存。',
+      confirmLabel: '恢复默认',
+      cancelLabel: '取消',
+      onConfirm: applyReset
+    });
+  }
+
+  /* ---- Preview modal ---- */
+
+  function buildAllowlistContent() {
+    var al = state.templates.html_allowlist;
+    var wrap = el('div', { 'class': 'et-details-body' });
+    if (!al || typeof al !== 'object') {
+      wrap.appendChild(el('p', { 'class': 'et-rule-note', text: '白名单信息暂不可用。' }));
+      return wrap;
+    }
+    function chipList(items, emptyText) {
+      var box = el('div', { 'class': 'et-allow-chips' });
+      if (!Array.isArray(items) || !items.length) {
+        box.appendChild(el('span', { 'class': 'muted', text: emptyText || '无' }));
+        return box;
+      }
+      items.forEach(function (it) {
+        box.appendChild(el('code', { 'class': 'et-allow-chip', text: String(it) }));
+      });
+      return box;
+    }
+    wrap.appendChild(el('div', { 'class': 'et-allow-group' },
+      el('div', { 'class': 'et-allow-title', text: '允许的 HTML 标签' }),
+      chipList(al.tags, '无')
+    ));
+    var attrs = (al.attributes && typeof al.attributes === 'object') ? al.attributes : {};
+    var attrWrap = el('div', { 'class': 'et-allow-group' }, el('div', { 'class': 'et-allow-title', text: '允许的属性' }));
+    var attrList = el('div', { 'class': 'et-allow-attrs' });
+    Object.keys(attrs).forEach(function (tag) {
+      var vals = Array.isArray(attrs[tag]) ? attrs[tag].map(function (x) { return String(x); }) : [];
+      attrList.appendChild(el('div', { 'class': 'et-allow-attr-row' },
+        el('code', { 'class': 'et-allow-chip', text: tag === '*' ? '*（全部标签）' : tag }),
+        el('span', { 'class': 'et-allow-attr-vals', text: vals.length ? vals.join('、') : '无' })
+      ));
+    });
+    if (!Object.keys(attrs).length) attrList.appendChild(el('span', { 'class': 'muted', text: '无' }));
+    attrWrap.appendChild(attrList);
+    wrap.appendChild(attrWrap);
+    wrap.appendChild(el('div', { 'class': 'et-allow-group' },
+      el('div', { 'class': 'et-allow-title', text: '允许的内联样式属性' }),
+      chipList(al.css_properties, '无')
+    ));
+    wrap.appendChild(el('div', { 'class': 'et-allow-group' },
+      el('div', { 'class': 'et-allow-title', text: 'display 允许值' }),
+      chipList(al.display_values, '无')
+    ));
+    wrap.appendChild(el('p', {
+      'class': 'et-rule-note',
+      text: '仅允许 HTTPS 绝对链接；链接会自动补充 target="_blank" rel="noopener noreferrer"；禁止事件属性、外部资源、脚本与 CSS 表达式。'
+    }));
+    return wrap;
+  }
+
+  function renderEmailTemplates() {
+    var host = dom.emailTemplates;
+    if (!host) return;
+    var t = state.templates;
+    host.hidden = false;
+    host.replaceChildren();
+
+    var statusEl = el('span', { id: 'email-templates-status', 'class': 'badge badge-muted', text: '加载中…' });
+    host.appendChild(el('div', { 'class': 'et-head' },
+      el('div', { 'class': 'panel-title-wrap et-head-title' },
+        el('h2', { text: '通知规则与邮件模板' }),
+        el('p', { 'class': 'panel-sub', text: '按通知类别配置主题、正文与自定义 HTML；预览使用当前草稿与示例数据' })
+      ),
+      statusEl
+    ));
+
+    var body = el('div', { 'class': 'et-body' });
+    host.appendChild(body);
+
+    if (t.loading && !t.loaded) {
+      statusEl.textContent = '加载中…';
+      statusEl.className = 'badge badge-muted';
+      body.appendChild(el('div', { 'class': 'settings-placeholder', text: '正在加载通知邮件模板…' }));
+      return;
+    }
+    if (!t.loaded || !t.drafts || !t.snapshot) {
+      statusEl.textContent = '加载失败';
+      statusEl.className = 'badge badge-danger';
+      body.appendChild(el('div', { 'class': 'settings-placeholder' },
+        (t.error || '无法加载通知邮件模板。') + ' ',
+        el('button', { type: 'button', 'class': 'btn btn-secondary btn-sm', text: '重试', onclick: function () { loadEmailTemplates(true); } })
+      ));
+      return;
+    }
+
+    var dirtyNow = anyTemplateDirty();
+    statusEl.className = 'badge ' + (dirtyNow ? 'badge-warn' : 'badge-muted');
+    statusEl.textContent = dirtyNow ? '有未保存的修改' : '已保存';
+
+    if (t.error) {
+      body.appendChild(el('div', { 'class': 'result-box result-error', role: 'alert' }, el('span', { text: t.error })));
+    }
+
+    if (TEMPLATE_KINDS.indexOf(t.kind) === -1) t.kind = 'stock';
+    var kind = t.kind;
+    var draft = t.drafts[kind] || cloneTemplate(null);
+    var mode = draft.mode;
+
+    /* 1. Rules overview (native details, collapsed by default) */
+    var rulesDetails = el('details', { 'class': 'et-details et-rules' },
+      el('summary', { 'class': 'et-details-summary', text: '通知触发规则速览' })
+    );
+    if (t.rulesOpen) rulesDetails.open = true;
+    rulesDetails.addEventListener('toggle', function () { state.templates.rulesOpen = !!rulesDetails.open; });
+    var rulesTable = el('table', { 'class': 'et-rules-table' });
+    rulesTable.appendChild(el('thead', null, el('tr', null,
+      el('th', { text: '类别' }),
+      el('th', { text: '面向用户的说明' })
+    )));
+    var rulesBody = el('tbody');
+    TEMPLATE_RULE_ROWS.forEach(function (row) {
+      rulesBody.appendChild(el('tr', null,
+        el('th', { scope: 'row', text: row.kind }),
+        el('td', { text: row.text })
+      ));
+    });
+    rulesTable.appendChild(rulesBody);
+    rulesDetails.appendChild(el('div', { 'class': 'et-details-body' },
+      rulesTable,
+      el('p', { 'class': 'et-rule-note', text: TEMPLATE_RETRY_NOTE }),
+      el('p', { 'class': 'et-rule-note', id: 'et-rules-cooldown-note', text: '测试邮件冷却沿用上方已保存设置：' + smtpCooldownHintText() + '（0 表示不限频）。' })
+    ));
+    body.appendChild(rulesDetails);
+
+    /* 2. Template kind pills */
+    var kindRow = el('div', { 'class': 'et-kind-pills', role: 'group', 'aria-label': '模板类别' });
+    TEMPLATE_KINDS.forEach(function (k) {
+      var btn = el('button', {
+        type: 'button',
+        'class': 'et-kind-pill' + (k === kind ? ' is-active' : ''),
+        'data-et-kind': k,
+        'aria-pressed': k === kind ? 'true' : 'false'
+      },
+        el('span', { 'class': 'et-kind-label', text: TEMPLATE_KIND_LABELS[k] }),
+        el('span', { 'class': 'et-kind-meta' })
+      );
+      btn.addEventListener('click', function () { selectTemplateKind(k); });
+      kindRow.appendChild(btn);
+    });
+    body.appendChild(kindRow);
+
+    /* 3. Mode segmented control */
+    var modeSeg = el('div', { 'class': 'segmented et-mode-seg', role: 'group', 'aria-label': '模板模式' });
+    TEMPLATE_MODES.forEach(function (m) {
+      var active = mode === m.value;
+      var b = el('button', {
+        type: 'button',
+        'class': 'seg-btn' + (active ? ' is-active' : ''),
+        'data-et-mode': m.value,
+        'aria-pressed': active ? 'true' : 'false',
+        text: m.label
+      });
+      b.addEventListener('click', function () { selectTemplateMode(m.value); });
+      modeSeg.appendChild(b);
+    });
+    body.appendChild(modeSeg);
+
+    /* 4. Amber security callout */
+    var bannerIcon = el('span', { 'class': 'et-banner-icon', 'aria-hidden': 'true' });
+    var warnIc = svgIcon('alert');
+    if (warnIc) bannerIcon.appendChild(warnIc);
+    body.appendChild(el('div', {
+      'class': 'et-security-banner' + (mode === 'custom_html' ? ' is-emphasized' : ''),
+      role: 'note'
+    }, bannerIcon, el('span', { text: TEMPLATE_SECURITY_TEXT })));
+
+    /* 5. Editor fields */
+    var editor = el('div', { 'class': 'et-editor' });
+
+    function attachFieldTracking(input, field) {
+      ['focus', 'click', 'keyup', 'mouseup', 'select', 'blur'].forEach(function (evt) {
+        input.addEventListener(evt, function () { rememberTemplateField(field, input); });
+      });
+    }
+
+    var subjectInput = el('input', {
+      type: 'text',
+      id: 'et-subject',
+      'class': 'input',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      placeholder: '邮件主题，支持 {{变量}} 占位符',
+      'aria-describedby': 'et-subject-hint et-subject-error'
+    });
+    subjectInput.value = draft.subject;
+    var subjectCount = el('span', { 'class': 'field-counter', id: 'et-subject-count' });
+    var subjectError = el('div', { 'class': 'field-error', id: 'et-subject-error', role: 'alert', hidden: true });
+    attachFieldTracking(subjectInput, 'subject');
+    subjectInput.addEventListener('input', function () {
+      var d = currentTemplateDraft();
+      if (d) d.subject = subjectInput.value;
+      clearTemplateFieldError('subject');
+      updateTemplateCounters();
+      onTemplateDraftEdited();
+    });
+    editor.appendChild(el('div', { 'class': 'form-field et-field' },
+      el('div', { 'class': 'field-label-row' },
+        el('label', { 'class': 'field-label', for: 'et-subject', text: '邮件主题' }),
+        subjectCount
+      ),
+      subjectInput,
+      subjectError,
+      el('div', { 'class': 'field-hint', id: 'et-subject-hint', text: '必填，1–200 字（按 Unicode 码点计数），禁止换行与控制字符。' })
+    ));
+
+    if (mode === 'card') {
+      var accentInput = el('input', {
+        type: 'text',
+        id: 'et-accent-color',
+        'class': 'input mono-input et-accent-input',
+        maxlength: '7',
+        autocomplete: 'off',
+        spellcheck: 'false',
+        placeholder: '#059669',
+        'aria-describedby': 'et-accent-hint et-accent-error'
+      });
+      accentInput.value = draft.accent_color;
+      var accentSwatch = el('span', { 'class': 'et-accent-swatch', id: 'et-accent-swatch', 'aria-hidden': 'true' });
+      var accentPresets = el('div', { 'class': 'et-accent-presets', role: 'group', 'aria-label': '强调色预设' });
+      TEMPLATE_ACCENT_PRESETS.forEach(function (p) {
+        var b = el('button', {
+          type: 'button',
+          'class': 'et-accent-preset',
+          'data-accent': p.value,
+          title: p.label + ' ' + p.value,
+          'aria-label': '强调色 ' + p.label + ' ' + p.value,
+          'aria-pressed': 'false'
+        });
+        b.style.backgroundColor = p.value;
+        b.addEventListener('click', function () {
+          var d = currentTemplateDraft();
+          var inp = $id('et-accent-color');
+          if (!d || !inp) return;
+          inp.value = p.value;
+          d.accent_color = p.value;
+          clearTemplateFieldError('accent_color');
+          updateTemplateCounters();
+          onTemplateDraftEdited();
+        });
+        accentPresets.appendChild(b);
+      });
+      var accentError = el('div', { 'class': 'field-error', id: 'et-accent-error', role: 'alert', hidden: true });
+      accentInput.addEventListener('input', function () {
+        var d = currentTemplateDraft();
+        if (d) d.accent_color = accentInput.value;
+        clearTemplateFieldError('accent_color');
+        updateTemplateCounters();
+        onTemplateDraftEdited();
+      });
+      editor.appendChild(el('div', { 'class': 'form-field et-field' },
+        el('div', { 'class': 'field-label-row' },
+          el('label', { 'class': 'field-label', for: 'et-accent-color', text: '卡片强调色' })
+        ),
+        el('div', { 'class': 'et-accent-row' }, accentSwatch, accentInput, accentPresets),
+        accentError,
+        el('div', { 'class': 'field-hint', id: 'et-accent-hint', text: '仅用于精致卡片模式，格式为 #RRGGBB。' })
+      ));
+    }
+
+    if (mode === 'custom_html') {
+      var htmlArea = el('textarea', {
+        id: 'et-custom-html',
+        'class': 'input et-textarea et-code-textarea',
+        rows: '12',
+        autocomplete: 'off',
+        spellcheck: 'false',
+        placeholder: '在此粘贴或编写自定义 HTML…',
+        'aria-describedby': 'et-html-hint et-html-error'
+      });
+      htmlArea.value = draft.custom_html;
+      var htmlCount = el('span', { 'class': 'field-counter', id: 'et-html-count' });
+      var htmlError = el('div', { 'class': 'field-error', id: 'et-html-error', role: 'alert', hidden: true });
+      attachFieldTracking(htmlArea, 'custom_html');
+      htmlArea.addEventListener('input', function () {
+        var d = currentTemplateDraft();
+        if (d) d.custom_html = htmlArea.value;
+        clearTemplateFieldError('custom_html');
+        updateTemplateCounters();
+        onTemplateDraftEdited();
+      });
+      var loadDefaultBtn = el('button', {
+        type: 'button',
+        id: 'btn-et-load-default',
+        'class': 'btn btn-secondary btn-sm',
+        text: '载入默认卡片 HTML',
+        onclick: loadDefaultTemplateHtml
+      });
+      var allowDetails = el('details', { 'class': 'et-details et-allowlist' },
+        el('summary', { 'class': 'et-details-summary', text: '可用 HTML 标签与内联样式白名单' })
+      );
+      if (t.allowlistOpen) allowDetails.open = true;
+      allowDetails.addEventListener('toggle', function () { state.templates.allowlistOpen = !!allowDetails.open; });
+      allowDetails.appendChild(buildAllowlistContent());
+      editor.appendChild(el('div', { 'class': 'form-field et-field' },
+        el('div', { 'class': 'field-label-row' },
+          el('label', { 'class': 'field-label', for: 'et-custom-html', text: '自定义 HTML 源码' }),
+          htmlCount
+        ),
+        htmlArea,
+        htmlError,
+        el('div', { 'class': 'et-html-toolbar' },
+          loadDefaultBtn,
+          el('span', { 'class': 'field-hint', id: 'et-html-hint', text: '最多 32768 字节（UTF-8），保存与预览时由服务端按白名单清洗。' })
+        ),
+        allowDetails
+      ));
+    }
+
+    var bodyLabelText = mode === 'custom_html' ? '纯文本备选（可选）' : '正文（纯文本）';
+    var bodyHintText = mode === 'custom_html'
+      ? '留空时将从安全 HTML 中提取可读纯文本作为邮件纯文本部分。'
+      : (mode === 'card'
+        ? '必填，最多 8000 字；卡片模式会使用此正文并附加关键数据与操作按钮。'
+        : '必填，最多 8000 字；纯文本模式仅发送此正文，保留换行。');
+    var bodyArea = el('textarea', {
+      id: 'et-body-text',
+      'class': 'input et-textarea',
+      rows: '8',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      placeholder: mode === 'custom_html' ? '可选：纯文本备选内容…' : '邮件正文内容，支持 {{变量}} 占位符…',
+      'aria-describedby': 'et-body-hint et-body-error'
+    });
+    bodyArea.value = draft.body_text;
+    var bodyCount = el('span', { 'class': 'field-counter', id: 'et-body-count' });
+    var bodyError = el('div', { 'class': 'field-error', id: 'et-body-error', role: 'alert', hidden: true });
+    attachFieldTracking(bodyArea, 'body_text');
+    bodyArea.addEventListener('input', function () {
+      var d = currentTemplateDraft();
+      if (d) d.body_text = bodyArea.value;
+      clearTemplateFieldError('body_text');
+      updateTemplateCounters();
+      onTemplateDraftEdited();
+    });
+    editor.appendChild(el('div', { 'class': 'form-field et-field' },
+      el('div', { 'class': 'field-label-row' },
+        el('label', { 'class': 'field-label', for: 'et-body-text', text: bodyLabelText }),
+        bodyCount
+      ),
+      bodyArea,
+      bodyError,
+      el('div', { 'class': 'field-hint', id: 'et-body-hint', text: bodyHintText })
+    ));
+
+    body.appendChild(editor);
+
+    /* 6. Variables */
+    var vars = (t.variables && Array.isArray(t.variables[kind])) ? t.variables[kind] : [];
+    var varSection = el('div', { 'class': 'et-vars-section' },
+      el('div', { 'class': 'et-vars-label', text: '插入变量（点击插入到光标处）' })
+    );
+    var chipRow = el('div', { 'class': 'et-var-chips', id: 'et-variable-chips' });
+    vars.forEach(function (v) {
+      if (!v || typeof v.name !== 'string' || !v.name) return;
+      var chip = el('button', {
+        type: 'button',
+        'class': 'et-var-chip',
+        'data-var-name': v.name,
+        title: (v.label || v.name) + (v.example ? ' · 示例：' + v.example : ''),
+        'aria-label': '插入变量 {{' + v.name + '}}' + (v.label ? '（' + v.label + '）' : ''),
+        text: '{{' + v.name + '}}'
+      });
+      chip.addEventListener('mousedown', function (ev) { ev.preventDefault(); });
+      chip.addEventListener('click', function () { insertTemplateVariable(v.name); });
+      chipRow.appendChild(chip);
+    });
+    if (!vars.length) chipRow.appendChild(el('span', { 'class': 'muted', text: '当前类别暂无可插入的变量。' }));
+    varSection.appendChild(chipRow);
+
+    var varsRef = el('details', { 'class': 'et-details et-vars-ref' },
+      el('summary', { 'class': 'et-details-summary', text: '查看变量说明与示例' })
+    );
+    if (t.varsOpen) varsRef.open = true;
+    varsRef.addEventListener('toggle', function () { state.templates.varsOpen = !!varsRef.open; });
+    var refTable = el('table', { 'class': 'et-vars-table' });
+    refTable.appendChild(el('thead', null, el('tr', null,
+      el('th', { text: '变量' }),
+      el('th', { text: '含义' }),
+      el('th', { text: '示例' })
+    )));
+    var refBody = el('tbody');
+    vars.forEach(function (v) {
+      if (!v || typeof v.name !== 'string' || !v.name) return;
+      refBody.appendChild(el('tr', null,
+        el('td', null, el('code', { 'class': 'et-var-code', text: '{{' + v.name + '}}' })),
+        el('td', { text: v.label || '—' }),
+        el('td', { 'class': 'et-var-example', text: v.example || '—' })
+      ));
+    });
+    if (!vars.length) {
+      refBody.appendChild(el('tr', null, el('td', { colspan: '3', text: '当前类别暂无变量说明。' })));
+    }
+    refTable.appendChild(refBody);
+    varsRef.appendChild(el('div', { 'class': 'et-details-body' }, refTable));
+    varSection.appendChild(varsRef);
+    body.appendChild(varSection);
+
+    /* 7. Warnings + error box + actions */
+    body.appendChild(el('div', { id: 'et-warnings', 'class': 'et-warnings', role: 'status', 'aria-live': 'polite', hidden: true }));
+    body.appendChild(el('div', { id: 'et-error', 'class': 'field-error et-error-box', role: 'alert', tabindex: '-1', hidden: true }));
+
+    var previewBtn = el('button', {
+      type: 'button',
+      id: 'btn-et-preview',
+      'class': 'btn btn-secondary',
+      text: '预览效果',
+      onclick: function (ev) { openTemplatePreviewModal(ev.currentTarget); }
+    });
+    var resetBtn = el('button', {
+      type: 'button',
+      id: 'btn-et-reset',
+      'class': 'btn btn-ghost',
+      text: '恢复本模板默认',
+      onclick: resetCurrentTemplateToDefault
+    });
+    var saveBtn = el('button', {
+      type: 'button',
+      id: 'btn-et-save',
+      'class': 'btn btn-ink',
+      text: '保存模板',
+      title: '保存全部四类模板',
+      onclick: function (ev) { saveEmailTemplates(ev.currentTarget); }
+    });
+    body.appendChild(el('div', { 'class': 'actions-row et-actions' }, previewBtn, resetBtn, saveBtn));
+
+    updateKindPills();
+    updateTemplateCounters();
+    renderEditorWarnings();
+    if (t.fieldError && t.fieldError.kind === kind) {
+      showTemplateFieldError(t.fieldError.field, t.fieldError.message);
+    }
+  }
+
+  function buildPreviewModal(dialog) {
+    var p = state.templates.preview;
+    var kind = p.kind;
+    var refs = {};
+
+    var closeBtn = el('button', {
+      type: 'button',
+      'class': 'modal-close',
+      'aria-label': '关闭预览',
+      text: '×',
+      onclick: function () { closeModal(); }
+    });
+    refs.closeBtn = closeBtn;
+
+    dialog.appendChild(el('div', { 'class': 'modal-head' },
+      el('div', { 'class': 'et-preview-head-text' },
+        el('h3', { 'class': 'modal-title', text: '邮件预览 · 当前类别' }),
+        el('div', { 'class': 'modal-sub', text: '使用当前草稿与示例数据，未发送邮件' })
+      ),
+      el('div', { 'class': 'et-preview-head-side' },
+        el('span', { 'class': 'badge badge-muted', text: TEMPLATE_KIND_LABELS[kind] || kind }),
+        closeBtn
+      )
+    ));
+
+    var scenarios = PREVIEW_SCENARIOS[kind] || PREVIEW_SCENARIOS.test;
+    var scenarioWrap = el('div', { 'class': 'et-preview-scenario' });
+    if (kind === 'stock') {
+      scenarioWrap.appendChild(el('label', { 'class': 'et-preview-control-label', for: 'et-preview-scenario', text: '示例场景' }));
+      var sel = el('select', { id: 'et-preview-scenario', 'class': 'select select-sm', 'aria-label': '预览示例场景' });
+      scenarios.forEach(function (sc) {
+        sel.appendChild(el('option', { value: sc.value, text: sc.label }));
+      });
+      sel.value = p.scenario;
+      sel.addEventListener('change', function () {
+        var v = sel.value;
+        var allowed = PREVIEW_SCENARIOS.stock.some(function (sc) { return sc.value === v; });
+        if (!allowed) return;
+        p.scenario = v;
+        requestTemplatePreview();
+      });
+      refs.scenarioSelect = sel;
+      scenarioWrap.appendChild(sel);
+    } else {
+      var fixed = scenarios[0] || { value: kind, label: TEMPLATE_KIND_LABELS[kind] || kind };
+      scenarioWrap.appendChild(el('span', { 'class': 'et-preview-control-label', text: '固定场景' }));
+      scenarioWrap.appendChild(el('span', { 'class': 'et-preview-scenario-fixed', text: fixed.label + '（' + fixed.value + '）' }));
+    }
+
+    var formatSeg = el('div', { 'class': 'segmented et-preview-seg', role: 'group', 'aria-label': '预览格式' });
+    refs.formatBtns = [];
+    [{ value: 'html', label: 'HTML' }, { value: 'text', label: '纯文本' }].forEach(function (f) {
+      var b = el('button', {
+        type: 'button',
+        'class': 'seg-btn',
+        'data-preview-format': f.value,
+        'aria-pressed': 'false',
+        text: f.label
+      });
+      b.addEventListener('click', function () {
+        if (p.format === f.value) return;
+        p.format = f.value;
+        updatePreviewModal();
+      });
+      refs.formatBtns.push(b);
+      formatSeg.appendChild(b);
+    });
+
+    var widthSeg = el('div', { 'class': 'segmented et-preview-seg', role: 'group', 'aria-label': '预览宽度' });
+    refs.widthBtns = [];
+    [{ value: 'desktop', label: '桌面 (640px)' }, { value: 'mobile', label: '手机 (375px)' }].forEach(function (w) {
+      var b = el('button', {
+        type: 'button',
+        'class': 'seg-btn',
+        'data-preview-width': w.value,
+        'aria-pressed': 'false',
+        text: w.label
+      });
+      b.addEventListener('click', function () {
+        if (p.width === w.value) return;
+        p.width = w.value;
+        updatePreviewModal();
+      });
+      refs.widthBtns.push(b);
+      widthSeg.appendChild(b);
+    });
+
+    refs.subjectEl = el('div', { id: 'et-preview-subject', 'class': 'et-preview-subject', text: '—' });
+    refs.warningsEl = el('div', { id: 'et-preview-warnings', 'class': 'et-preview-warnings', hidden: true });
+    refs.statusEl = el('div', { id: 'et-preview-status', 'class': 'et-preview-status', role: 'status', hidden: true });
+    refs.errorEl = el('div', { id: 'et-preview-error', 'class': 'et-preview-error', role: 'alert', hidden: true });
+    refs.contentEl = el('div', { id: 'et-preview-content', 'class': 'et-preview-content' });
+
+    var toolbar = el('div', { 'class': 'et-preview-toolbar' },
+      scenarioWrap,
+      el('div', { 'class': 'et-preview-toggles' }, formatSeg, widthSeg)
+    );
+    var subjectRow = el('div', { 'class': 'et-preview-subject-row' },
+      el('span', { 'class': 'et-preview-row-label', text: '主题' }),
+      refs.subjectEl
+    );
+    dialog.appendChild(el('div', { 'class': 'modal-body et-preview-body' },
+      toolbar,
+      subjectRow,
+      refs.warningsEl,
+      refs.statusEl,
+      refs.errorEl,
+      refs.contentEl
+    ));
+    dialog.appendChild(el('div', { 'class': 'modal-foot' },
+      el('button', { type: 'button', 'class': 'btn btn-secondary', text: '关闭', onclick: function () { closeModal(); } })
+    ));
+
+    p.refs = refs;
+    updatePreviewModal();
+  }
+
+  function updatePreviewModal() {
+    var p = state.templates.preview;
+    var refs = p.refs;
+    if (!p.open || !refs) return;
+
+    refs.formatBtns.forEach(function (b) {
+      var active = b.getAttribute('data-preview-format') === p.format;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    refs.widthBtns.forEach(function (b) {
+      var active = b.getAttribute('data-preview-width') === p.width;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    if (refs.scenarioSelect) refs.scenarioSelect.value = p.scenario;
+
+    refs.warningsEl.replaceChildren();
+    var warnings = (p.result && Array.isArray(p.result.warnings)) ? dedupeWarnings(p.result.warnings) : [];
+    if (warnings.length) {
+      refs.warningsEl.hidden = false;
+      refs.warningsEl.appendChild(el('div', { 'class': 'et-preview-warnings-title', text: '清洗与占位符警告（' + warnings.length + '）' }));
+      var ul = el('ul', { 'class': 'et-preview-warnings-list' });
+      warnings.forEach(function (w) { ul.appendChild(el('li', { text: w })); });
+      refs.warningsEl.appendChild(ul);
+    } else {
+      refs.warningsEl.hidden = true;
+    }
+
+    if (p.result) refs.subjectEl.textContent = p.result.subject || '';
+    else refs.subjectEl.textContent = p.loading ? '正在渲染主题…' : '—';
+
+    if (p.loading) {
+      refs.statusEl.hidden = false;
+      refs.statusEl.textContent = '正在生成预览…';
+    } else {
+      refs.statusEl.hidden = true;
+      refs.statusEl.textContent = '';
+    }
+
+    if (p.error && !p.loading) {
+      refs.errorEl.hidden = false;
+      refs.errorEl.replaceChildren();
+      refs.errorEl.appendChild(el('span', { 'class': 'et-preview-error-text', text: '预览失败：' + p.error }));
+      refs.errorEl.appendChild(el('button', {
+        type: 'button',
+        'class': 'btn btn-secondary btn-sm',
+        text: '重试',
+        onclick: function () { requestTemplatePreview(); }
+      }));
+    } else {
+      refs.errorEl.hidden = true;
+      refs.errorEl.replaceChildren();
+    }
+
+    refs.contentEl.replaceChildren();
+    if (p.loading) {
+      refs.contentEl.appendChild(el('div', { 'class': 'et-preview-loading', text: '正在生成预览，请稍候…' }));
+      return;
+    }
+    if (p.error || !p.result) {
+      if (!p.error) refs.contentEl.appendChild(el('div', { 'class': 'et-preview-loading', text: '暂无预览内容。' }));
+      return;
+    }
+    var stage = el('div', {
+      'class': 'et-preview-stage ' + (p.width === 'mobile' ? 'et-stage-mobile' : 'et-stage-desktop')
+    });
+    if (p.format === 'text') {
+      var pre = el('pre', { 'class': 'et-preview-text' });
+      pre.textContent = String(p.result.text || '');
+      stage.appendChild(pre);
+    } else {
+      var frame = el('iframe', {
+        'class': 'et-preview-frame',
+        title: '邮件 HTML 预览',
+        sandbox: ''
+      });
+      frame.setAttribute('sandbox', '');
+      frame.srcdoc = String(p.result.html || '');
+      stage.appendChild(frame);
+    }
+    refs.contentEl.appendChild(stage);
+  }
+
+  function requestTemplatePreview() {
+    var p = state.templates.preview;
+    if (!p.open) return;
+    var reqSeq = ++p.seq;
+    var kind = p.kind;
+    var template = p.template ? cloneTemplate(p.template) : cloneTemplate(currentTemplateDraft());
+    p.loading = true;
+    p.error = '';
+    p.result = null;
+    updatePreviewModal();
+    api('/api/v1/settings/email-templates/preview', {
+      method: 'POST',
+      body: { kind: kind, template: template, scenario: p.scenario }
+    }).then(function (res) {
+      if (!p.open || reqSeq !== p.seq) return;
+      var body = res.body || {};
+      var result = {
+        subject: typeof body.subject === 'string' ? body.subject : '',
+        text: typeof body.text === 'string' ? body.text : '',
+        html: typeof body.html === 'string' ? body.html : '',
+        warnings: dedupeWarnings(body.warnings)
+      };
+      p.loading = false;
+      p.error = '';
+      p.result = result;
+      var t = state.templates;
+      if (t.warnings && t.warnings[kind]) {
+        t.warnings[kind] = result.warnings.slice();
+        t.warningsStale[kind] = false;
+        if (t.kind === kind) {
+          renderEditorWarnings();
+          updateKindPills();
+        }
+      }
+      updatePreviewModal();
+    }, function (err) {
+      if (!p.open || reqSeq !== p.seq) return;
+      p.loading = false;
+      p.result = null;
+      p.error = (err && err.message) || '预览生成失败';
+      updatePreviewModal();
+    });
+  }
+
+  function openTemplatePreviewModal(triggerEl) {
+    var t = state.templates;
+    if (!t.loaded || !t.drafts || state.modal.open) return;
+    syncDraftFromDom();
+    var kind = t.kind;
+    var draft = currentTemplateDraft();
+    if (!draft) return;
+    var p = t.preview;
+    p.open = true;
+    p.kind = kind;
+    var scenarios = PREVIEW_SCENARIOS[kind] || PREVIEW_SCENARIOS.test;
+    p.scenario = scenarios[0] ? scenarios[0].value : kind;
+    p.format = 'html';
+    p.width = 'desktop';
+    p.loading = true;
+    p.error = '';
+    p.result = null;
+    p.seq = 0;
+    p.template = cloneTemplate(draft);
+    p.refs = null;
+    p.triggerEl = triggerEl || document.activeElement;
+    openModal(function (dialog) { buildPreviewModal(dialog); }, {
+      label: '邮件预览 · 当前类别',
+      triggerEl: p.triggerEl,
+      previewModal: true,
+      onClose: function () {
+        p.open = false;
+        p.seq++;
+        p.loading = false;
+        p.error = '';
+        p.result = null;
+        p.refs = null;
+        p.template = null;
+      }
+    });
+    requestTemplatePreview();
   }
 
   /* ------------------------------------------------------------------------
@@ -8821,7 +10613,13 @@
         renderLogs();
         restoreLogFocus(focusInfo);
         restoreListAnchor(dom.logList, '.log-item', anchor);
-        updateNavDots();
+        recordKnownLogs(list);
+        var logsViewVisible = state.view === 'logs' && dom.viewLogs && !dom.viewLogs.hidden;
+        if (meta.page === 1 && logsViewVisible && document.visibilityState === 'visible') {
+          confirmLogsReadFromPage(list);
+        } else {
+          updateNavDots();
+        }
       }, function (err) {
         if (seq !== lg.seq) return;
         lg.loading = false;
@@ -8835,6 +10633,7 @@
 
   function applySilentLogsUpdate(list, meta) {
     var lg = state.logs;
+    recordKnownLogs(list);
     var oldIds = lg.items.map(listIdKey).join(',');
     var newIds = list.map(listIdKey).join(',');
     if (oldIds === newIds) {
@@ -8842,6 +10641,7 @@
       updateLogsCappedNote();
       renderLogsPager();
       updateLogsSummary();
+      updateNavDots();
       return;
     }
     var expandedCount = 0;
@@ -8869,6 +10669,7 @@
       lg.pendingNewCount = newCount;
       updateLogsNewBar();
       updateLogsSummary();
+      updateNavDots();
       return;
     }
     var anchor = captureListAnchor(dom.logList, '.log-item');
@@ -8904,7 +10705,12 @@
     renderLogs();
     restoreLogFocus(focusInfo);
     restoreListAnchor(dom.logList, '.log-item', anchor);
-    updateNavDots();
+    recordKnownLogs(lg.items);
+    if (state.view === 'logs' && document.visibilityState === 'visible') {
+      confirmLogsReadFromPage(lg.items);
+    } else {
+      updateNavDots();
+    }
   }
 
   function updateLogsSummary() {
@@ -9631,6 +11437,7 @@
       renderProxies();
     } else if (tab === 'smtp') {
       loadSmtpSettings(false);
+      loadEmailTemplates(false);
     }
     if (opts && opts.scroll) {
       var panel = $id('settings-' + tab);
@@ -9674,10 +11481,15 @@
       if (o.logsReload || !state.logs.loadedOnce) {
         state.pagers.logs.page = 1;
         loadLogs({ clear: true });
-      } else if (state.pagers.logs.page === 1 && state.logs.autoRefresh && Date.now() - state.logs.lastHeadAt >= LOG_AUTOREFRESH_MS) {
-        loadLogs({ silent: true });
+      } else if (state.pagers.logs.page === 1) {
+        if (!state.logs.loading) {
+          loadLogs({});
+        } else {
+          renderLogs();
+        }
+      } else {
+        renderLogs();
       }
-      renderLogs();
     } else if (view === 'settings') {
       setSettingsTab(state.settingsTab, { scroll: !!o.focusSmtp });
     }
@@ -10017,6 +11829,9 @@
         }
       }
     });
+    if (dom.btnLogsMarkRead) {
+      dom.btnLogsMarkRead.addEventListener('click', markAllLogsRead);
+    }
     dom.btnLogsRefresh.addEventListener('click', function () {
       if (state.view !== 'logs') return;
       if (!state.logs.loadedOnce) {
@@ -10133,6 +11948,15 @@
       renderStatusPills();
       renderToolbarState();
       renderProducts();
+    });
+
+    window.addEventListener('storage', function (ev) {
+      if (ev.key !== LOGS_SEEN_ERROR_KEY) return;
+      var next = parseNonNegSafeInt(ev.newValue);
+      if (next !== null && next > state.logsSeenErrorId) {
+        state.logsSeenErrorId = next;
+        updateNavDots();
+      }
     });
 
     document.addEventListener('visibilitychange', function () {

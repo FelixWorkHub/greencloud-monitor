@@ -70,10 +70,15 @@ GreenCloud Monitor 定期读取公开的 WHMCS 商品列表，在库存达到用
 │   │   ├── rules.go               # 规则基线、触发判断与事务入队
 │   │   └── watch_test.go          # 回滚、重启、状态机与日志测试
 │   ├── notify/
-│   │   ├── settings.go            # SMTP 配置、加密存储与覆盖
-│   │   ├── message.go             # 邮件内容与 MIME 编码
+│   │   ├── settings.go            # SMTP 配置、测试冷却、加密存储与覆盖
+│   │   ├── message.go             # 按模板渲染邮件内容与 MIME 编码
+│   │   ├── templates.go           # 4 类模板默认值、变量目录、校验与持久化
+│   │   ├── render.go              # 卡片/纯文本/自定义 HTML 渲染与草稿预览
+│   │   ├── sanitize.go            # 基于 x/net/html 的白名单重建式净化与警告
+│   │   ├── styles.go              # HTML 标签、属性与 CSS 白名单校验
 │   │   ├── outbox.go              # 任务领取、发送前复核与结果回写
 │   │   ├── smtp.go                # SMTP 会话与错误分类
+│   │   ├── templates_test.go      # 模板校验、净化与预览测试
 │   │   └── notify_test.go         # 投递、补发、代理与配置测试
 │   ├── store/
 │   │   ├── store.go               # 数据库连接、事务与迁移入口
@@ -109,6 +114,7 @@ GreenCloud Monitor 定期读取公开的 WHMCS 商品列表，在库存达到用
 │       ├── server.go              # 路由、认证、安全响应头与静态资源
 │       ├── api.go                 # REST 处理、请求校验和响应映射
 │       ├── general.go             # 通用设置读取/保存校验与审计
+│       ├── email_templates.go     # 邮件模板读取、保存、预览接口处理
 │       ├── web_test.go            # 接口与安全策略测试
 │       └── static/
 │           ├── index.html         # 页面结构
@@ -299,7 +305,7 @@ sequenceDiagram
 | [schema_v2.sql](../internal/store/schema_v2.sql) | 新增 `proxies`、`system_logs` 及其索引。 |
 | [schema_v3.sql](../internal/store/schema_v3.sql) | 在 `proxies` 上追加出口 IP、国家或地区、城市及最近测试阶段等字段，不重建代理记录。 |
 
-通用设置（网站名称、角标、图标、开源仓库地址、默认每页条数与默认看板视图）以 JSON 形式作为键值记录存入既有 `settings` 表，由 [general_settings.go](../internal/store/general_settings.go) 负责读取、规范化与事务内保存，不新增表，数据库 schema 保持 v3。若已有记录损坏或无法通过规范化，读取会报错，保存也会拒绝覆盖。
+通用设置（网站名称、角标、图标、开源仓库地址、默认每页条数与默认看板视图）以 JSON 形式作为键值记录存入既有 `settings` 表，由 [general_settings.go](../internal/store/general_settings.go) 负责读取、规范化与事务内保存，不新增表，数据库 schema 保持 v3。若已有记录损坏或无法通过规范化，读取会报错，保存也会拒绝覆盖。通知邮件模板同样以 JSON 形式存入 `settings` 表的 `notification_templates` 键（由 [notifications.go](../internal/store/notifications.go) 读写），不新增表，schema 仍保持 v3；SMTP 设置中的测试冷却时间缺省按 `10` 秒处理，显式 `0` 表示不限频。
 
 #### 慢操作的并发与清理
 
@@ -359,7 +365,7 @@ HTTP 服务通常有 30 秒写超时。[批测路由](../internal/web/api.go) `P
 [server.go](../internal/web/server.go) 用 `go:embed` 打包 [index.html](../internal/web/static/index.html)、[app.css](../internal/web/static/app.css) 和 [app.js](../internal/web/static/app.js)。动态内容通过 `createElement`、`textContent` 等 DOM 操作构造，不使用 `innerHTML` 拼接来源站点的文本。
 
 - 页面可见时，`schedulePoll` 通常在上次请求结束 5 秒后再请求 `GET /api/v1/products`。断线时逐步退避，最长 30 秒。切到后台暂停轮询，重新可见时立即同步。这些请求只读本地数据，不增加源站采集次数。
-- `handleListProducts` 在计算响应的 SHA-256 前将 `ServerTime` 留空，避免每秒变化的时钟使 ETag 失效。浏览器发送 `If-None-Match`，收到 304 后仅更新连接与同步状态。这里的 ETag 与采集器保存的源站 ETag 分属不同链路。
+- `handleListProducts` 在计算响应的 SHA-256 前将 `ServerTime` 留空，避免每秒变化的时钟使 ETag 失效。浏览器发送 `If-None-Match`，收到 304 后仅更新连接与同步状态。这里的 ETag 与采集器保存的源站 ETag 分属不同链路。响应同时携带 `latest_error_log_id`（来自 [logs.go](../internal/store/logs.go) 的 `LatestErrorLogID`，取 `level='ERROR'` 的最大日志 ID）并纳入同一 ETag 计算；前端据此复用 5 秒轮询维护未读错误红点水位线（保存在浏览器本地），进入日志首页自动消点，并提供「全部标为已读」，只有更新的 `ERROR` 日志到达时红点才会重新点亮，不产生额外轮询请求。
 - 有变化时按商品 ID 复用行和详情节点，保留仍在列表中的展开抽屉，用 `data-focus-key` 找回键盘焦点。日志视图在顶部插入新记录前后测量原首行的位置差，通过 `scrollBy` 补偿位移，让读者能接着查看原来的日志。
 
 #### 通用设置、统一分页与双视图（v1.3）
@@ -377,6 +383,10 @@ HTTP 服务通常有 30 秒写超时。[批测路由](../internal/web/api.go) `P
 **前端设置与看板。** 设置页使用 4 栏子导航，顺序固定为**通用设置 → 采集设置 → 发信设置（SMTP） → 代理池设置**，与 `SETTINGS_TABS` 一致。全站共用统一分页器与全局默认每页条数：机型看板与代理池在前端切片分页，变动时间线、发信记录与系统日志走后端页码分页。机型看板支持「列表 / 卡片」双视图切换，卡片网格在宽屏 3 列、平板 2 列、手机 1 列，两种视图共享筛选、排序、分页与展开详情状态。顶栏开源图标由 `externalAnchor` 构造受控外部链接（`target="_blank"` 与 `rel="noopener noreferrer"`），图标以 `createElementNS` 生成内联 SVG，不拼接 `innerHTML`，也不引入外部脚本或样式来源。
 
 **批量多选、详情收敛与数据中心入口（v1.4）。** 列表行与卡片不再由空白区点击展开抽屉，统一通过显式「详情」按钮（`aria-expanded` 与 `aria-controls` 指向抽屉节点）展开或收起；单击行/卡片空白区或左侧复选框切换选中状态，按住 `Shift` 点击按当前页顺序连选，复选框与按钮各自阻止冒泡。已选集合 `state.selectedIds` 独立于筛选与分页，跨页、跨筛选保留，刷新时只清理已不存在的商品；选中数大于 0 时底部浮现批量操作条，显示总数与非当前页数量，提供「全选本页」「全选筛选结果」「清空」及「一键开启」「一键停用」「统一配置监控」；超过 200 台时禁用提交并提示。提交成功后用响应中的 `watches` 就地回写商品状态、清空已提交选择并恢复键盘焦点。看板工具栏与详情抽屉的机房行旁均通过 `buildDataCentersLink` 渲染「数据中心 ↗」入口，同样复用 `externalAnchor` 的安全 HTTPS 校验与 `noopener noreferrer` 新标签页打开。样式层面在根元素启用 `overflow-y: scroll` 与 `scrollbar-gutter: stable` 全局锁定滚动槽，并加固四视图工具栏的换行与最小宽度约束，避免切换筛选与设置子导航时出现页面左右晃动。
+
+**SMTP 预设、测试冷却与通知邮件模板（v1.5.0）。** 发信设置页的 QQ / 163 / Gmail 预设改为按 SMTP 主机名匹配高亮；切换 `465 · SSL`（`implicit_tls`）与 `587 · STARTTLS`（`starttls`）时保持当前邮局高亮并自动联动标准端口，手动填写的非标准端口保持不变。测试邮件冷却时间由 `test_cooldown_seconds` 控制，范围 `0–300` 秒、默认 `10` 秒（`0` 不限频），由 [settings.go](../internal/notify/settings.go) 校验并在 [outbox.go](../internal/notify/outbox.go) 的 `SendTestEmail` 中按最近一次测试记录节流；冷却期内返回剩余秒数的中文提示。
+
+通知邮件模板支持 `stock`（库存变动）、`alert`（监控异常）、`recovery`（异常恢复）、`test`（连通测试）4 类独立配置，每类包含 `mode`（`card` / `text` / `custom_html`）、`accent_color`、`subject`、`body_text` 与 `custom_html`。[templates.go](../internal/notify/templates.go) 负责默认模板、有序变量目录、长度与字段校验以及 `settings` 持久化；[render.go](../internal/notify/render.go) 负责卡片/纯文本/自定义 HTML 渲染、主题控制字符清理与草稿预览；[sanitize.go](../internal/notify/sanitize.go) 与 [styles.go](../internal/notify/styles.go) 基于 `golang.org/x/net/html` 解析后重建白名单标签、表格属性与受限内联样式，移除脚本、样式、框架、事件属性与危险 CSS，强制链接为无用户信息的 HTTPS 地址，并收集去重的 `warnings[]` 反馈。接口由 [email_templates.go](../internal/web/email_templates.go) 提供：`GET /api/v1/settings/email-templates` 返回当前模板、默认模板、变量目录与 HTML/CSS 白名单；`PUT /api/v1/settings/email-templates` 校验并净化保存 4 类模板（保存成功写入 `notify.templates_updated` 审计日志），返回净化后的模板与 `warnings`；`POST /api/v1/settings/email-templates/preview` 按 `kind`、`scenario` 与草稿 `template` 返回 `subject`、`text`、`html`、`warnings`，前端在 `<iframe sandbox="">` 沙箱中展示实时草稿预览。`POST /api/v1/settings/smtp/test` 新增可选 `template` 字段（默认 `test`），可按指定模板发送真实测试邮件；业务模板模拟发送时主题自动加 `[测试] ` 前缀。邮件实际投递时 [message.go](../internal/notify/message.go) 统一按模板渲染 `text/plain` 与 `text/html` 两部分。
 
 ## 5. 纵深安全边界
 

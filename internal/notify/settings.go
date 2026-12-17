@@ -21,6 +21,7 @@ import (
 )
 
 var (
+	ErrSettingsStorage = errors.New("无法读取或保存邮件设置")
 	ErrTestRateLimited = errors.New("test email rate limited")
 	ErrNotConfigured   = errors.New("SMTP 尚未配置，请检查邮箱设置")
 	errKey             = errors.New("无法解密 SMTP 密码，请检查主密钥或重新保存密码")
@@ -63,6 +64,7 @@ func New(st *store.Store, ciph *crypto.Cipher, cfg config.Config, opts ...Option
 }
 
 type SaveSMTPInput struct {
+	TestCooldownS *int   `json:"test_cooldown_seconds"`
 	Host          string `json:"host"`
 	Port          int    `json:"port"`
 	TLSMode       string `json:"tls_mode"`
@@ -94,6 +96,9 @@ func validHost(host string) bool {
 }
 
 func validate(s model.SMTPSettings) error {
+	if s.TestCooldownS < 0 || s.TestCooldownS > 300 {
+		return errors.New("测试冷却时间须为 0–300 秒")
+	}
 	if !validHost(s.Host) {
 		return errors.New("invalid SMTP host")
 	}
@@ -142,7 +147,7 @@ func (m *Mailer) GetSMTPSettingsDTO(ctx context.Context) (model.SMTPSettingsDTO,
 	return model.SMTPSettingsDTO{
 		Host: s.Host, Port: s.Port, TLSMode: s.TLSMode, Username: s.Username, PasswordSet: s.Password != "",
 		From: s.From, To: strings.Join(s.To, ","), Configured: validate(s) == nil, AllowPrivateNet: m.allowPrivate,
-		EnvLocked: locked,
+		EnvLocked: locked, TestCooldownS: s.TestCooldownS,
 	}, nil
 }
 
@@ -159,12 +164,16 @@ func (m *Mailer) SaveSMTPSettings(ctx context.Context, in SaveSMTPInput) (model.
 		Host: strings.TrimSpace(in.Host), Port: in.Port, TLSMode: in.TLSMode, Username: strings.TrimSpace(in.Username),
 		From: strings.TrimSpace(in.From), To: config.ParseRecipients(in.To),
 	}
+	previous, ciphertext, nonce, _, err := m.st.LoadSMTPSettings(ctx)
+	if err != nil {
+		return zero, ErrSettingsStorage
+	}
+	s.TestCooldownS = previous.TestCooldownS
+	if in.TestCooldownS != nil {
+		s.TestCooldownS = *in.TestCooldownS
+	}
 	resolved, _ := m.cfg.ApplySMTPOverrides(s)
 	if err := validate(resolved); err != nil {
-		return zero, err
-	}
-	_, ciphertext, nonce, _, err := m.st.LoadSMTPSettings(ctx)
-	if err != nil {
 		return zero, err
 	}
 	switch {
@@ -180,7 +189,7 @@ func (m *Mailer) SaveSMTPSettings(ctx context.Context, in SaveSMTPInput) (model.
 		ciphertext, nonce = nil, nil
 	}
 	if err = m.st.SaveSMTPSettings(ctx, s, ciphertext, nonce, m.now().UnixMilli()); err != nil {
-		return zero, err
+		return zero, ErrSettingsStorage
 	}
 	return m.GetSMTPSettingsDTO(ctx)
 }

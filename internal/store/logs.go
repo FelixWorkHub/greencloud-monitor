@@ -68,3 +68,9 @@ func (s *Store) ListSystemLogs(ctx context.Context, f SystemLogFilter) ([]model.
 	}
 	return entries, false, err
 }
+
+func (s *Store) LatestErrorLogID(ctx context.Context) (int64, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM system_logs WHERE level='ERROR'`).Scan(&id)
+	return id, err
+}
